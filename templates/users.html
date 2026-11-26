@@ -277,6 +277,13 @@
                                 <small class="text-muted" id="ownSiteSyncHint">（进入系统设置，仅操作本人负责站点的快速、深度和清理同步）</small>
                             </label>
                         </div>
+                        <div class="form-check mt-2" id="wrapCanUseOpenbot">
+                            <input class="form-check-input" type="checkbox" id="editCanUseOpenbot">
+                            <label class="form-check-label text-success" for="editCanUseOpenbot">
+                                <i class="bi bi-robot me-1"></i>OpenBot 自动化接入权限
+                                <small class="text-muted">（可进入「OpenBot接入」独立配置本人的订单/库存 Webhook、Gmail 客服邮箱、Brevo 发信与 TG/WA 社媒通道）</small>
+                            </label>
+                        </div>
                         <div class="form-check mt-2">
                             <input class="form-check-input" type="checkbox" id="editCanManageBlocklist">
                             <label class="form-check-label text-white-50" for="editCanManageBlocklist">
@@ -359,7 +366,7 @@
             } else if (btn.classList.contains('btn-edit')) {
                 const user = window._usersData && window._usersData[userId];
                 if (user) {
-                    openEditUser(user.id, user.username, user.name || '', user.role, user.can_ship || 0, user.can_view_report || 0, user.can_view_sales_board || 0, user.can_manage_users || 0, user.can_manage_own_site_sync || 0, user.can_view_reconciliation || 0, user.can_edit_reconciliation || 0, user.can_manage_products || 0, user.can_manage_own_products || 0, user.can_view_costs || 0, user.can_edit_costs || 0, user.can_view_own_sales_board || 0, user.site_count || 0, user.can_view_shipping || 0, user.can_manage_blocklist || 0, user.can_view_inventory || 0, user.can_manage_inventory || 0, user.reconciliation_scope || 'none', user.reconciliation_partner_ids || []);
+                    openEditUser(user.id, user.username, user.name || '', user.role, user.can_ship || 0, user.can_view_report || 0, user.can_view_sales_board || 0, user.can_manage_users || 0, user.can_manage_own_site_sync || 0, user.can_use_openbot || 0, user.can_view_reconciliation || 0, user.can_edit_reconciliation || 0, user.can_manage_products || 0, user.can_manage_own_products || 0, user.can_view_costs || 0, user.can_edit_costs || 0, user.can_view_own_sales_board || 0, user.site_count || 0, user.can_view_shipping || 0, user.can_manage_blocklist || 0, user.can_view_inventory || 0, user.can_manage_inventory || 0, user.reconciliation_scope || 'none', user.reconciliation_partner_ids || []);
                 }
             } else if (btn.classList.contains('btn-delete')) {
                 deleteUser(userId);
@@ -501,7 +508,7 @@
         });
 
         // Edit User
-        window.openEditUser = function (id, username, name, role, can_ship, can_view_report, can_view_sales_board, can_manage_users, can_manage_own_site_sync, can_view_reconciliation, can_edit_reconciliation, can_manage_products, can_manage_own_products, can_view_costs, can_edit_costs, can_view_own_sales_board, site_count, can_view_shipping, can_manage_blocklist, can_view_inventory, can_manage_inventory, reconciliation_scope, reconciliation_partner_ids) {
+        window.openEditUser = function (id, username, name, role, can_ship, can_view_report, can_view_sales_board, can_manage_users, can_manage_own_site_sync, can_use_openbot, can_view_reconciliation, can_edit_reconciliation, can_manage_products, can_manage_own_products, can_view_costs, can_edit_costs, can_view_own_sales_board, site_count, can_view_shipping, can_manage_blocklist, can_view_inventory, can_manage_inventory, reconciliation_scope, reconciliation_partner_ids) {
             document.getElementById('editUserId').value = id;
             document.getElementById('editUsername').value = username;
             document.getElementById('editName').value = name;
@@ -549,6 +556,8 @@
             if (costsEditEl) costsEditEl.checked = can_edit_costs == 1;
             var cmEl = document.getElementById('editCanManageUsers');
             if (cmEl) cmEl.checked = can_manage_users == 1;
+            var openbotEl = document.getElementById('editCanUseOpenbot');
+            if (openbotEl) openbotEl.checked = (can_use_openbot == 1 || can_use_openbot === true);
             var ownSiteSyncEl = document.getElementById('editCanManageOwnSiteSync');
             if (ownSiteSyncEl) {
                 var hasOwnedSites = (parseInt(site_count) || 0) > 0;
@@ -736,6 +745,7 @@
                     can_edit_costs: (document.getElementById('editCanEditCosts') || {}).checked ? 1 : 0,
                     can_manage_users: (document.getElementById('editCanManageUsers') || {}).checked ? 1 : 0,
                     can_manage_own_site_sync: (document.getElementById('editCanManageOwnSiteSync') || {}).checked ? 1 : 0,
+                    can_use_openbot: (document.getElementById('editCanUseOpenbot') || {}).checked ? 1 : 0,
                     can_manage_blocklist: (document.getElementById('editCanManageBlocklist') || {}).checked ? 1 : 0,
                     can_view_inventory: (document.getElementById('editCanViewInventory') || {}).checked ? 1 : 0,
                     can_manage_inventory: (document.getElementById('editCanManageInventory') || {}).checked ? 1 : 0

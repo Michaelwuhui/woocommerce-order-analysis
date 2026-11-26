@@ -292,6 +292,22 @@ class User(UserMixin):
         finally:
             conn.close()
 
+    def can_use_openbot(self):
+        """是否已授权使用 OpenBot 多租户接入中心（超管 admin 始终可用）。"""
+        if self.username == 'admin':
+            return True
+        conn = get_db_connection()
+        try:
+            user = conn.execute(
+                'SELECT can_use_openbot FROM users WHERE id = ?',
+                (self.id,),
+            ).fetchone()
+            return bool(user and user['can_use_openbot'])
+        except Exception:
+            return False
+        finally:
+            conn.close()
+
     def product_manager_own_scoped(self):
         """Whether product management should be limited to the user's own sites.
         Non-admin operators are always own-scoped; admin-role users are scoped
@@ -11730,6 +11746,7 @@ def get_users():
     # them on startup, so in practice the first SELECT succeeds.
     SCHEMAS = [
         # Latest: connected-sites synchronization scoped to the user's sites.
+        'SELECT id, username, name, role, can_ship, can_view_report, can_view_sales_board, can_manage_users, can_manage_own_site_sync, can_use_openbot, can_view_reconciliation, can_edit_reconciliation, can_manage_products, can_manage_own_products, can_view_costs, can_edit_costs, can_view_own_sales_board, can_view_shipping, can_manage_blocklist, can_view_inventory, can_manage_inventory, created_at FROM users',
         'SELECT id, username, name, role, can_ship, can_view_report, can_view_sales_board, can_manage_users, can_manage_own_site_sync, can_view_reconciliation, can_edit_reconciliation, can_manage_products, can_manage_own_products, can_view_costs, can_edit_costs, can_view_own_sales_board, can_view_shipping, can_manage_blocklist, can_view_inventory, can_manage_inventory, created_at FROM users',
         # 0: latest — incl. 库存权限 can_view_inventory / can_manage_inventory
         'SELECT id, username, name, role, can_ship, can_view_report, can_view_sales_board, can_manage_users, can_view_reconciliation, can_edit_reconciliation, can_manage_products, can_manage_own_products, can_view_costs, can_edit_costs, can_view_own_sales_board, can_view_shipping, can_manage_blocklist, can_view_inventory, can_manage_inventory, created_at FROM users',
@@ -11789,6 +11806,7 @@ def get_users():
         u.setdefault('can_manage_inventory', 0)
         u.setdefault('can_manage_own_products', 0)
         u.setdefault('can_manage_own_site_sync', 0)
+        u.setdefault('can_use_openbot', 0)
         u['site_count'] = site_counts.get(u.get('name') or '', 0)
         u['reconciliation_partner_ids'] = reconciliation_partner_ids.get(u['id'], [])
         if not u.get('can_view_reconciliation'):
@@ -11918,6 +11936,7 @@ def update_user(user_id):
         if is_super_admin:
             can_manage_users_val = 1 if data.get('can_manage_users') else 0
             can_manage_own_site_sync_val = 1 if data.get('can_manage_own_site_sync') else 0
+            can_use_openbot_val = True if data.get('can_use_openbot') else False
             can_view_reconciliation_val = 1 if data.get('can_view_reconciliation') else 0
             can_edit_reconciliation_val = 1 if data.get('can_edit_reconciliation') else 0
             reconciliation_scope = data.get('reconciliation_scope', 'all')
@@ -11973,11 +11992,11 @@ def update_user(user_id):
             if can_manage_inventory_val and not can_view_inventory_val:
                 can_view_inventory_val = 1
             if password:
-                conn.execute('UPDATE users SET name=?, role=?, can_ship=?, can_view_shipping=?, can_view_report=?, can_view_sales_board=?, can_view_own_sales_board=?, can_manage_users=?, can_manage_own_site_sync=?, can_view_reconciliation=?, can_edit_reconciliation=?, can_manage_products=?, can_manage_own_products=?, can_view_costs=?, can_edit_costs=?, can_manage_blocklist=?, can_view_inventory=?, can_manage_inventory=?, password_hash=? WHERE id=?',
-                            (name, role, can_ship, can_view_shipping_val, can_view_report, can_view_sales_board, can_view_own_sales_board_val, can_manage_users_val, can_manage_own_site_sync_val, can_view_reconciliation_val, can_edit_reconciliation_val, can_manage_products, can_manage_own_products, can_view_costs_val, can_edit_costs_val, can_manage_blocklist_val, can_view_inventory_val, can_manage_inventory_val, generate_password_hash(password), user_id))
+                conn.execute('UPDATE users SET name=?, role=?, can_ship=?, can_view_shipping=?, can_view_report=?, can_view_sales_board=?, can_view_own_sales_board=?, can_manage_users=?, can_manage_own_site_sync=?, can_use_openbot=?, can_view_reconciliation=?, can_edit_reconciliation=?, can_manage_products=?, can_manage_own_products=?, can_view_costs=?, can_edit_costs=?, can_manage_blocklist=?, can_view_inventory=?, can_manage_inventory=?, password_hash=? WHERE id=?',
+                            (name, role, can_ship, can_view_shipping_val, can_view_report, can_view_sales_board, can_view_own_sales_board_val, can_manage_users_val, can_manage_own_site_sync_val, can_use_openbot_val, can_view_reconciliation_val, can_edit_reconciliation_val, can_manage_products, can_manage_own_products, can_view_costs_val, can_edit_costs_val, can_manage_blocklist_val, can_view_inventory_val, can_manage_inventory_val, generate_password_hash(password), user_id))
             else:
-                conn.execute('UPDATE users SET name=?, role=?, can_ship=?, can_view_shipping=?, can_view_report=?, can_view_sales_board=?, can_view_own_sales_board=?, can_manage_users=?, can_manage_own_site_sync=?, can_view_reconciliation=?, can_edit_reconciliation=?, can_manage_products=?, can_manage_own_products=?, can_view_costs=?, can_edit_costs=?, can_manage_blocklist=?, can_view_inventory=?, can_manage_inventory=? WHERE id=?',
-                            (name, role, can_ship, can_view_shipping_val, can_view_report, can_view_sales_board, can_view_own_sales_board_val, can_manage_users_val, can_manage_own_site_sync_val, can_view_reconciliation_val, can_edit_reconciliation_val, can_manage_products, can_manage_own_products, can_view_costs_val, can_edit_costs_val, can_manage_blocklist_val, can_view_inventory_val, can_manage_inventory_val, user_id))
+                conn.execute('UPDATE users SET name=?, role=?, can_ship=?, can_view_shipping=?, can_view_report=?, can_view_sales_board=?, can_view_own_sales_board=?, can_manage_users=?, can_manage_own_site_sync=?, can_use_openbot=?, can_view_reconciliation=?, can_edit_reconciliation=?, can_manage_products=?, can_manage_own_products=?, can_view_costs=?, can_edit_costs=?, can_manage_blocklist=?, can_view_inventory=?, can_manage_inventory=? WHERE id=?',
+                            (name, role, can_ship, can_view_shipping_val, can_view_report, can_view_sales_board, can_view_own_sales_board_val, can_manage_users_val, can_manage_own_site_sync_val, can_use_openbot_val, can_view_reconciliation_val, can_edit_reconciliation_val, can_manage_products, can_manage_own_products, can_view_costs_val, can_edit_costs_val, can_manage_blocklist_val, can_view_inventory_val, can_manage_inventory_val, user_id))
             # Keep the view flag and its data scope in the same transaction.
             # No bindings intentionally means "all partners"; selected mode
             # always has at least one validated binding.
@@ -26706,6 +26725,12 @@ try:
     app.register_blueprint(woo_order_webhook_bp)
 except Exception as _e:
     app.logger.warning('订单实时 Webhook 同步模块未加载: %s', _e)
+
+try:
+    from openbot_hub_api import openbot_hub_bp
+    app.register_blueprint(openbot_hub_bp)
+except Exception as _e:
+    app.logger.warning('OpenBot 多租户接入中心模块未加载: %s', _e)
 
 @app.context_processor
 def inject_inventory_perms():

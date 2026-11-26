@@ -1,0 +1,992 @@
+{% extends "base.html" %}
+{% block title %}OpenBot 多租户接入中心 - CFWorks{% endblock %}
+
+{% block content %}
+<div class="container-fluid py-3" id="openbotHubRoot">
+  {% if forbidden_openbot %}
+  <div class="alert alert-warning">
+    <i class="bi bi-lock-fill me-2"></i>您当前尚未开通 <strong>OpenBot 自动化接入权限</strong>，请联系超级管理员在「系统设置 → 用户管理」中为您开启。
+  </div>
+  {% else %}
+  <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+    <div>
+      <h4 class="mb-1 text-white"><i class="bi bi-robot text-info me-2"></i>OpenBot 自动化接入中心</h4>
+      <div class="text-white-50 small">
+        独立管理本人的 <strong>订单/库存 Webhook</strong>、<strong>Gmail 客户邮箱 &amp; Brevo 发信</strong>、<strong>Telegram / WhatsApp 客服通道</strong> 与免 SSH 专属接入凭据（密钥全密文落盘，站点物理互斥防串单）。
+      </div>
+    </div>
+    <div class="d-flex gap-2">
+      <button class="btn btn-sm btn-outline-info" onclick="loadHub()"><i class="bi bi-arrow-clockwise me-1"></i>刷新状态</button>
+    </div>
+  </div>
+
+  <div id="hubAlertBox"></div>
+
+  <!-- 顶部状态概览条 -->
+  <div class="row g-3 mb-3" id="hubKpiRow">
+    <div class="col-md-3 col-6">
+      <div class="card bg-dark border-secondary h-100">
+        <div class="card-body py-2 px-3">
+          <div class="small text-white-50">已绑定白名单站点</div>
+          <div class="fs-4 fw-bold text-info" id="kpiSites">-</div>
+          <div class="small text-white-50" id="kpiSlug">租户：-</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-3 col-6">
+      <div class="card bg-dark border-secondary h-100">
+        <div class="card-body py-2 px-3">
+          <div class="small text-white-50">通道 ① 订单/库存</div>
+          <div class="fs-5 fw-bold mt-1" id="kpiCfw">-</div>
+          <div class="small text-white-50" id="kpiCfwSub">-</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-3 col-6">
+      <div class="card bg-dark border-secondary h-100">
+        <div class="card-body py-2 px-3">
+          <div class="small text-white-50">通道 ② Gmail 邮件协同</div>
+          <div class="fs-5 fw-bold mt-1" id="kpiMail">-</div>
+          <div class="small text-white-50" id="kpiMailSub">-</div>
+        </div>
+      </div>
+    </div>
+    <div class="col-md-3 col-6">
+      <div class="card bg-dark border-secondary h-100">
+        <div class="card-body py-2 px-3">
+          <div class="small text-white-50">通道 ③ TG / WA 社媒</div>
+          <div class="fs-5 fw-bold mt-1" id="kpiSocial">-</div>
+          <div class="small text-white-50" id="kpiSocialSub">-</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 五标签页导航 -->
+  <ul class="nav nav-tabs border-secondary mb-3" id="hubTabs" role="tablist">
+    <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tabOverview" type="button"><i class="bi bi-key me-1"></i>总览与接入凭据</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabCfworks" type="button"><i class="bi bi-cart-check me-1"></i>① 订单与库存</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabMail" type="button"><i class="bi bi-envelope-at me-1"></i>② Gmail 与 Brevo</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#tabSocial" type="button"><i class="bi bi-chat-dots me-1"></i>③ 社媒与 WA 扫码</button></li>
+    {% if is_openbot_super_admin %}
+    <li class="nav-item"><button class="nav-link text-warning" data-bs-toggle="tab" data-bs-target="#tabAdmin" type="button" onclick="loadAdminOverview()"><i class="bi bi-shield-lock me-1"></i>团队总控台</button></li>
+    {% endif %}
+  </ul>
+
+  <div class="tab-content">
+    <!-- TAB 0: 总览与接入凭据 -->
+    <div class="tab-pane fade show active" id="tabOverview">
+      <div class="row g-3">
+        <div class="col-lg-6">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary d-flex justify-content-between align-items-center">
+              <span class="fw-semibold text-white"><i class="bi bi-shield-check text-success me-1"></i>专属免 SSH API Token</span>
+              <div class="input-group input-group-sm" style="max-width: 280px;">
+                <input type="text" class="form-control bg-black text-white border-secondary" id="newTokenName" placeholder="备注名，如 办公电脑">
+                <button class="btn btn-success" onclick="createApiToken()">生成新 Token</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="newTokenBanner" class="alert alert-success d-none">
+                <div class="fw-bold mb-1">新 Token 已生成（仅此一次展示明文，请立即复制保存）：</div>
+                <div class="input-group input-group-sm">
+                  <input type="text" class="form-control bg-black text-warning font-monospace" id="newTokenRaw" readonly>
+                  <button class="btn btn-warning" onclick="copyById('newTokenRaw')">复制</button>
+                </div>
+              </div>
+              <p class="small text-white-50 mb-2">同事电脑上的 OpenBot 无需任何服务器 SSH 私钥，只需将该 Token 写入本地 <code>.env</code> 即可安全调用查单、自动回信、取消未发货 COD 与写发货黄标备注接口。</p>
+              <div class="table-responsive">
+                <table class="table table-dark table-sm align-middle mb-0">
+                  <thead><tr class="text-white-50"><th>名称</th><th>前缀</th><th>最近使用</th><th>操作</th></tr></thead>
+                  <tbody id="tokensTbody"><tr><td colspan="4" class="text-center text-white-50">加载中...</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card bg-dark border-secondary">
+            <div class="card-header border-secondary fw-semibold text-white"><i class="bi bi-sliders text-info me-1"></i>当前账号受控写权限（由管理员统一管控）</div>
+            <div class="card-body">
+              <div class="d-flex flex-wrap gap-2" id="myPermsBadges"></div>
+              <hr class="border-secondary my-3">
+              <div class="small text-white-50 mb-1">香港后台守护引擎实时状态：</div>
+              <div class="d-flex flex-wrap gap-2" id="daemonBadges"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-6">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary d-flex justify-content-between align-items-center">
+              <span class="fw-semibold text-white"><i class="bi bi-file-earmark-code text-warning me-1"></i>本机 OpenBot 快速接入模板</span>
+              <button class="btn btn-sm btn-outline-warning" onclick="copyById('quickSetupSnippet')">复制配置</button>
+            </div>
+            <div class="card-body">
+              <textarea id="quickSetupSnippet" class="form-control bg-black text-info font-monospace small" rows="11" readonly></textarea>
+            </div>
+          </div>
+
+          <div class="card bg-dark border-secondary">
+            <div class="card-header border-secondary fw-semibold text-white"><i class="bi bi-journal-text text-secondary me-1"></i>本人近期操作审计日志</div>
+            <div class="card-body p-0">
+              <div class="table-responsive" style="max-height:240px;">
+                <table class="table table-dark table-sm mb-0 small">
+                  <thead><tr class="text-white-50"><th>时间</th><th>动作</th><th>对象</th><th>结果</th></tr></thead>
+                  <tbody id="myAuditsTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 1: CFWorks 订单与库存 Webhook -->
+    <div class="tab-pane fade" id="tabCfworks">
+      <div class="row g-3">
+        <div class="col-lg-5">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary fw-semibold text-white">Webhook 推送与大单预警配置（<code>cfworks.event</code>）</div>
+            <div class="card-body">
+              <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="cfwEnabled">
+                <label class="form-check-label text-white" for="cfwEnabled">启用 CFWorks 实时 Webhook 唤醒</label>
+              </div>
+              <div class="mb-2">
+                <label class="form-label small text-white-50">OpenBot Webhook URL <span class="text-info" id="cfwUrlFp"></span></label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="cfwUrl" placeholder="https://signal.openbot.run/v1/webhooks/...（留空保持不变）">
+              </div>
+              <div class="mb-2">
+                <label class="form-label small text-white-50">Webhook Secret <span class="text-info" id="cfwSecFp"></span></label>
+                <input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="cfwSecret" placeholder="whsec_...（留空保持不变）">
+              </div>
+              <div class="mb-3">
+                <label class="form-label small text-white-50">事件类型（eventType）</label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="cfwEventType" value="cfworks.event">
+              </div>
+              <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="cfwSubStock" checked>
+                <label class="form-check-label text-white-50 small" for="cfwSubStock">订阅共享仓库补货/断货广播（<code>stock.changed</code>）</label>
+              </div>
+              <div class="row g-2 mb-3">
+                <div class="col-6"><label class="form-label small text-white-50">欧洲新客大单 ≥支数</label><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="cfgEuNewQty" value="11"></div>
+                <div class="col-6"><label class="form-label small text-white-50">欧洲新客大单 ≥金额</label><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="cfgEuNewAmt" value="650"></div>
+                <div class="col-6"><label class="form-label small text-white-50">欧洲老客大单 ≥支数</label><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="cfgEuOldQty" value="15"></div>
+                <div class="col-6"><label class="form-label small text-white-50">欧洲老客大单 ≥金额</label><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="cfgEuOldAmt" value="900"></div>
+                <div class="col-6"><label class="form-label small text-white-50">澳洲实付大单 ≥支数</label><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="cfgAuQty" value="9"></div>
+                <div class="col-6"><label class="form-label small text-white-50">澳洲实付大单 ≥AUD</label><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="cfgAuAmt" value="380"></div>
+              </div>
+              <div class="d-flex gap-2">
+                <button class="btn btn-primary btn-sm" onclick="saveWebhook('cfworks')"><i class="bi bi-save me-1"></i>保存配置</button>
+                <button class="btn btn-outline-info btn-sm" onclick="testWebhook('cfworks')"><i class="bi bi-send-check me-1"></i>发送签名测试</button>
+              </div>
+              <div class="small text-white-50 mt-2" id="cfwLastDelivery"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-7">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary d-flex justify-content-between align-items-center">
+              <span class="fw-semibold text-white">绑定负责的独立站白名单（全局互斥防串单）</span>
+              <button class="btn btn-success btn-sm" onclick="saveSites()"><i class="bi bi-check2-circle me-1"></i>保存站点绑定</button>
+            </div>
+            <div class="card-body p-0">
+              <div class="table-responsive" style="max-height:360px;">
+                <table class="table table-dark table-sm align-middle mb-0 small">
+                  <thead><tr class="text-white-50"><th>启用</th><th>独立站域名</th><th>市场模式</th><th>默认发件邮箱</th><th>TG来源简称</th><th>状态</th></tr></thead>
+                  <tbody id="sitesTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card bg-dark border-secondary">
+            <div class="card-header border-secondary fw-semibold text-white">近期订单/库存推送队列</div>
+            <div class="card-body p-0">
+              <div class="table-responsive" style="max-height:220px;">
+                <table class="table table-dark table-sm mb-0 small">
+                  <thead><tr class="text-white-50"><th>时间</th><th>类型</th><th>站点</th><th>推送/销账</th></tr></thead>
+                  <tbody id="outboxTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: Gmail 与 Brevo -->
+    <div class="tab-pane fade" id="tabMail">
+      <div class="row g-3">
+        <div class="col-lg-4">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary fw-semibold text-white">邮件实时 Webhook（<code>mail.inbound</code>）</div>
+            <div class="card-body">
+              <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="mailEnabled">
+                <label class="form-check-label text-white" for="mailEnabled">启用新邮件实时唤醒</label>
+              </div>
+              <div class="mb-2">
+                <label class="form-label small text-white-50">Webhook URL <span class="text-info" id="mailUrlFp"></span></label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="mailUrl" placeholder="https://signal.openbot.run/v1/webhooks/...">
+              </div>
+              <div class="mb-2">
+                <label class="form-label small text-white-50">Webhook Secret <span class="text-info" id="mailSecFp"></span></label>
+                <input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="mailSecret" placeholder="whsec_...">
+              </div>
+              <div class="mb-3">
+                <label class="form-label small text-white-50">事件类型</label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="mailEventType" value="mail.inbound">
+              </div>
+              <div class="d-flex gap-2">
+                <button class="btn btn-primary btn-sm" onclick="saveWebhook('mail')"><i class="bi bi-save me-1"></i>保存</button>
+                <button class="btn btn-outline-info btn-sm" onclick="testWebhook('mail')"><i class="bi bi-send-check me-1"></i>测试唤醒</button>
+              </div>
+              <div class="small text-white-50 mt-2" id="mailLastDelivery"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-8">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary fw-semibold text-white"><i class="bi bi-google text-danger me-1"></i>绑定 Gmail 客服邮箱（应用专用密码 · 1 分钟接通，永不过期）</div>
+            <div class="card-body">
+              <div class="alert alert-secondary py-2 px-3 small mb-3">
+                <strong>获取步骤</strong>：登录 Gmail → 打开 Google 账号「安全性」开启两步验证 → 搜索「应用专用密码」生成 16 位密码填入下方即可（仅执行 IMAP 只读同步收件箱/垃圾箱/已发件，绝不删改邮件）。
+              </div>
+              <div class="row g-2 mb-2">
+                <div class="col-md-5"><input type="email" class="form-control form-control-sm bg-black text-white border-secondary" id="newMailAddr" placeholder="Gmail 邮箱，如 xxx@gmail.com"></div>
+                <div class="col-md-4"><input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="newMailPwd" placeholder="16位应用专用密码（修改可留空）"></div>
+                <div class="col-md-3"><button class="btn btn-success btn-sm w-100" onclick="saveMailAccount()"><i class="bi bi-plus-circle me-1"></i>保存/更新邮箱</button></div>
+              </div>
+              <div class="mb-3">
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="newMailBrands" placeholder="己方品牌发件域名（逗号分隔，留空自动使用已绑定站点）">
+              </div>
+              <div class="table-responsive">
+                <table class="table table-dark table-sm align-middle mb-0 small">
+                  <thead><tr class="text-white-50"><th>邮箱地址</th><th>凭据</th><th>同步状态</th><th>最近同步</th><th>操作</th></tr></thead>
+                  <tbody id="mailAccountsTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card bg-dark border-secondary">
+            <div class="card-header border-secondary fw-semibold text-white"><i class="bi bi-send-fill text-success me-1"></i>Brevo / SMTP 自动回信发信通道</div>
+            <div class="card-body">
+              <div class="row g-2 mb-2">
+                <div class="col-md-3"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpName" placeholder="通道名如 brevo_eu" value="brevo_default"></div>
+                <div class="col-md-4"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpHost" value="smtp-relay.brevo.com" placeholder="SMTP主机"></div>
+                <div class="col-md-2"><input type="number" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpPort" value="587"></div>
+                <div class="col-md-3"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpFromName" placeholder="默认发件显示名"></div>
+                <div class="col-md-4"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpUser" placeholder="Brevo SMTP 登录账号"></div>
+                <div class="col-md-4"><input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpPass" placeholder="Brevo SMTP 密钥（修改可留空）"></div>
+                <div class="col-md-4"><input type="email" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpBcc" placeholder="可选密送归档邮箱（如自己Gmail）"></div>
+                <div class="col-md-9"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="smtpDomains" placeholder="限定走此通道的站点域名（逗号分隔，留空=全部已绑定站点默认通道）"></div>
+                <div class="col-md-3"><button class="btn btn-success btn-sm w-100" onclick="saveSmtpProfile()"><i class="bi bi-save me-1"></i>保存发信通道</button></div>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-dark table-sm align-middle mb-0 small">
+                  <thead><tr class="text-white-50"><th>名称</th><th>SMTP</th><th>适用域名</th><th>密送</th><th>操作</th></tr></thead>
+                  <tbody id="smtpTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: 社媒与 WA 扫码 -->
+    <div class="tab-pane fade" id="tabSocial">
+      <div class="row g-3">
+        <div class="col-lg-4">
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary fw-semibold text-white">社媒实时 Webhook（<code>social.inbound</code>）</div>
+            <div class="card-body">
+              <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" id="socialEnabled">
+                <label class="form-check-label text-white" for="socialEnabled">启用社媒私信实时唤醒</label>
+              </div>
+              <div class="mb-2">
+                <label class="form-label small text-white-50">Webhook URL <span class="text-info" id="socialUrlFp"></span></label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="socialUrl" placeholder="https://signal.openbot.run/v1/webhooks/...">
+              </div>
+              <div class="mb-2">
+                <label class="form-label small text-white-50">Webhook Secret <span class="text-info" id="socialSecFp"></span></label>
+                <input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="socialSecret" placeholder="whsec_...">
+              </div>
+              <div class="mb-3">
+                <label class="form-label small text-white-50">事件类型</label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="socialEventType" value="social.inbound">
+              </div>
+              <div class="d-flex gap-2 mb-3">
+                <button class="btn btn-primary btn-sm" onclick="saveWebhook('social')"><i class="bi bi-save me-1"></i>保存</button>
+                <button class="btn btn-outline-info btn-sm" onclick="testWebhook('social')"><i class="bi bi-send-check me-1"></i>测试唤醒</button>
+              </div>
+              <div class="small text-white-50" id="socialLastDelivery"></div>
+              <hr class="border-secondary">
+              <div class="mb-2">
+                <label class="form-label small text-white-50">本人管理员 Telegram Chat ID（接收对话镜像与 WA 掉线告警）</label>
+                <input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="socialAdminChatId" placeholder="如 123456789">
+              </div>
+              <div class="d-flex gap-2 align-items-center">
+                <select class="form-select form-select-sm bg-black text-white border-secondary" id="socialMirrorMode">
+                  <option value="dm">开启私聊镜像提醒</option>
+                  <option value="off">关闭镜像</option>
+                </select>
+                <button class="btn btn-outline-success btn-sm text-nowrap" onclick="saveSocialSettings()">保存</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-lg-8">
+          <!-- WhatsApp 扫码卡片 -->
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary d-flex justify-content-between align-items-center">
+              <span class="fw-semibold text-white"><i class="bi bi-whatsapp text-success me-1"></i>WhatsApp 客服号网页扫码桥接</span>
+              <span class="badge bg-secondary" id="waStatusBadge">检测中...</span>
+            </div>
+            <div class="card-body">
+              <div class="row align-items-center">
+                <div class="col-md-7">
+                  <p class="small text-white-50 mb-2">独立租户多设备 Session 隔离运行，点击下方按钮生成专属二维码，打开手机 <strong>WhatsApp → 已关联的设备 → 关联设备</strong> 扫码即可接入。</p>
+                  <div class="small text-info mb-2" id="waDetailText">-</div>
+                  <div class="d-flex flex-wrap gap-2">
+                    <button class="btn btn-success btn-sm" onclick="requestWaQr()"><i class="bi bi-qr-code-scan me-1"></i>生成绑定二维码</button>
+                    <button class="btn btn-outline-light btn-sm" onclick="refreshWaStatus()"><i class="bi bi-arrow-repeat me-1"></i>刷新在线状态</button>
+                    <button class="btn btn-outline-danger btn-sm" onclick="logoutWa()"><i class="bi bi-box-arrow-right me-1"></i>注销换号</button>
+                  </div>
+                </div>
+                <div class="col-md-5 text-center mt-3 mt-md-0">
+                  <div id="waQrBox" class="p-2 bg-black border border-secondary rounded d-inline-block" style="min-width:190px;min-height:190px;">
+                    <div class="text-white-50 small py-5">点击左侧「生成绑定二维码」</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Telegram Bot 卡片 -->
+          <div class="card bg-dark border-secondary mb-3">
+            <div class="card-header border-secondary fw-semibold text-white"><i class="bi bi-telegram text-info me-1"></i>Telegram 客服机器人（<code>@BotFather</code>）</div>
+            <div class="card-body">
+              <div class="row g-2 mb-2">
+                <div class="col-md-3"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="tgBotKey" value="main_bot" placeholder="标识名如 main_bot"></div>
+                <div class="col-md-6"><input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="tgBotToken" placeholder="粘贴 @BotFather 获取的 Bot Token（自动校验并接管）"></div>
+                <div class="col-md-3"><button class="btn btn-info btn-sm w-100 text-dark fw-semibold" onclick="saveTgBot()"><i class="bi bi-plug me-1"></i>校验并绑定 Bot</button></div>
+              </div>
+              <div class="table-responsive">
+                <table class="table table-dark table-sm align-middle mb-0 small">
+                  <thead><tr class="text-white-50"><th>机器人</th><th>Token 指纹</th><th>状态</th><th>操作</th></tr></thead>
+                  <tbody id="socialChannelsTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Telegram 个人号（可选） -->
+          <div class="card bg-dark border-secondary">
+            <div class="card-header border-secondary d-flex justify-content-between align-items-center">
+              <span class="fw-semibold text-white"><i class="bi bi-person-badge text-primary me-1"></i>Telegram 专用工作个人号（可选）</span>
+              <span class="badge bg-secondary" id="tgUserBadge">未配置</span>
+            </div>
+            <div class="card-body">
+              <div class="row g-2 mb-2">
+                <div class="col-md-3"><input type="text" class="form-control form-control-sm bg-black text-white border-secondary" id="tgApiId" placeholder="Telegram api_id"></div>
+                <div class="col-md-5"><input type="password" class="form-control form-control-sm bg-black text-white border-secondary" id="tgApiHash" placeholder="Telegram api_hash"></div>
+                <div class="col-md-4 d-flex gap-2">
+                  <button class="btn btn-outline-primary btn-sm" onclick="saveTgUserConfig()">保存凭据</button>
+                  <button class="btn btn-outline-info btn-sm" onclick="requestTgUserQr()">生成登录码</button>
+                </div>
+              </div>
+              <div id="tgUserQrBox" class="mt-2"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    {% if is_openbot_super_admin %}
+    <!-- TAB 4: 超管团队总控台 -->
+    <div class="tab-pane fade" id="tabAdmin">
+      <div class="card bg-dark border-warning mb-3">
+        <div class="card-header border-warning d-flex justify-content-between align-items-center">
+          <span class="fw-semibold text-warning"><i class="bi bi-people-fill me-1"></i>全团队 OpenBot 接入授权与写权限总控（仅超管可见）</span>
+          <button class="btn btn-sm btn-outline-warning" onclick="loadAdminOverview()">刷新总控台</button>
+        </div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table table-dark table-hover table-sm align-middle mb-0 small">
+              <thead>
+                <tr class="text-white-50">
+                  <th>账号 / 姓名</th>
+                  <th>名下站点</th>
+                  <th>开通 OpenBot</th>
+                  <th>三通道状态</th>
+                  <th>细粒度写权限开关</th>
+                </tr>
+              </thead>
+              <tbody id="adminUsersTbody"><tr><td colspan="5" class="text-center text-white-50 py-3">点击「团队总控台」加载...</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card bg-dark border-secondary">
+        <div class="card-header border-secondary fw-semibold text-white">全团队近期写操作与配置审计日志</div>
+        <div class="card-body p-0">
+          <div class="table-responsive" style="max-height:280px;">
+            <table class="table table-dark table-sm mb-0 small">
+              <thead><tr class="text-white-50"><th>时间</th><th>租户</th><th>操作者</th><th>动作</th><th>对象</th><th>状态</th></tr></thead>
+              <tbody id="adminAuditsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+
+<script>
+let HUB_STATE = null;
+let WA_POLL_TIMER = null;
+
+async function hubApi(url, opts = {}) {
+  const headers = Object.assign({ 'X-Requested-With': 'XMLHttpRequest' }, opts.headers || {});
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, Object.assign({}, opts, { headers }));
+  const data = await res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status }));
+  if (!res.ok || data.ok === false) throw new Error(data.error || ('请求失败 HTTP ' + res.status));
+  return data;
+}
+
+function showAlert(msg, type = 'success') {
+  const box = document.getElementById('hubAlertBox');
+  if (!box) return;
+  box.innerHTML = `<div class="alert alert-${type} alert-dismissible fade show py-2 small" role="alert">${escapeHtml(msg)}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function copyById(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  navigator.clipboard.writeText(el.value || el.textContent || '').then(() => showAlert('已复制到剪贴板', 'info'));
+}
+
+function badgeBool(ok, yesText, noText) {
+  return ok ? `<span class="badge bg-success">${yesText}</span>` : `<span class="badge bg-secondary">${noText}</span>`;
+}
+
+function renderHub(data) {
+  HUB_STATE = data;
+  const t = data.tenant;
+  const mySites = (data.sites || []).filter(s => s.bound_by_me);
+  document.getElementById('kpiSites').textContent = mySites.length + ' 站';
+  document.getElementById('kpiSlug').textContent = `租户标识：${t.slug}${t.is_legacy_owner ? '（含原有主通道）' : ''}`;
+
+  const wh = data.webhooks || {};
+  const setKpi = (elId, subId, r, extra) => {
+    const enabled = r && r.enabled && (r.url_configured || t.is_legacy_owner);
+    document.getElementById(elId).innerHTML = enabled ? '<span class="text-success">● 已启用</span>' : '<span class="text-secondary">○ 未启用</span>';
+    document.getElementById(subId).textContent = extra || (r && r.last_delivery_status ? `最近回执 HTTP ${r.last_delivery_status}` : '等待配置测试');
+  };
+  setKpi('kpiCfw', 'kpiCfwSub', wh.cfworks);
+  setKpi('kpiMail', 'kpiMailSub', wh.mail, `已绑 ${(data.mail_accounts||[]).length} 邮箱 / ${(data.smtp_profiles||[]).length} 发信`);
+  const waConn = data.daemons && data.daemons.wa_bridge && data.daemons.wa_bridge.detail && data.daemons.wa_bridge.detail.connected;
+  setKpi('kpiSocial', 'kpiSocialSub', wh.social, `TG Bot ${(data.social_channels||[]).filter(x=>x.platform==='telegram_bot').length} 个 · WA ${waConn?'在线':'未连'}`);
+
+  // 权限与守护状态
+  const perms = [
+    [t.allow_mail_send, '自动回信'],
+    [t.allow_order_cancel_cod, '取消未发COD单'],
+    [t.allow_order_cancel_paid, '取消在线实付单'],
+    [t.allow_order_note, '双写发货黄标备注'],
+    [t.allow_social_send, '社媒自动回复'],
+    [t.subscribe_shared_stock, '共享仓库库存广播'],
+  ];
+  document.getElementById('myPermsBadges').innerHTML = perms.map(([ok, lbl]) => badgeBool(ok, '✓ ' + lbl, '✕ ' + lbl)).join('');
+  const d = data.daemons || {};
+  document.getElementById('daemonBadges').innerHTML = [
+    ['订单库存监控', d.cfworks_watch && d.cfworks_watch.online],
+    ['Gmail同步引擎', d.mail_hub && d.mail_hub.online],
+    ['社媒网关', d.social_hub && d.social_hub.online],
+    ['WA扫码桥', d.wa_bridge && d.wa_bridge.online],
+    ['TG个人号桥', d.tg_user_bridge && d.tg_user_bridge.online],
+  ].map(([lbl, ok]) => badgeBool(ok, '● ' + lbl, '○ ' + lbl)).join('');
+
+  // Tokens
+  const tkRows = (data.tokens || []).map(tk => `
+    <tr>
+      <td>${escapeHtml(tk.name)}</td>
+      <td><code>${escapeHtml(tk.token_prefix)}...</code></td>
+      <td class="small text-white-50">${escapeHtml(tk.last_used_at || '尚未使用')}</td>
+      <td><button class="btn btn-outline-danger btn-xs py-0 px-2" onclick="revokeToken(${tk.id})">吊销</button></td>
+    </tr>`).join('');
+  document.getElementById('tokensTbody').innerHTML = tkRows || '<tr><td colspan="4" class="text-center text-white-50">尚未生成 Token，请点击右上角生成</td></tr>';
+
+  // Quick setup snippet
+  const domList = mySites.map(s => s.domain).join(', ') || '（请先到「① 订单与库存」勾选绑定您的站点）';
+  document.getElementById('quickSetupSnippet').value =
+`# 1) 同事电脑本机 .env 配置（免 SSH，安全受控）
+OPENBOT_HUB_BASE_URL=https://cfworks.vip
+OPENBOT_HUB_TOKEN=<填入上方生成的 obk_live_... Token>
+
+# 2) 本机测试连通性
+python -X utf8 obhub.py health
+python -X utf8 obhub.py cfworks pull
+python -X utf8 obhub.py mail scan --hours 24
+python -X utf8 obhub.py social scan
+
+# 3) 当前已绑定站点（${mySites.length} 个）
+# ${domList}`;
+
+  // Audits
+  document.getElementById('myAuditsTbody').innerHTML = (data.recent_audits || []).map(a => `
+    <tr>
+      <td class="text-white-50">${escapeHtml((a.created_at||'').replace('T',' ').slice(0,19))}</td>
+      <td><code>${escapeHtml(a.action)}</code></td>
+      <td>${escapeHtml(a.target_ref)}</td>
+      <td>${a.status==='ok'?'<span class="text-success">OK</span>':'<span class="text-danger">'+escapeHtml(a.status)+'</span>'}</td>
+    </tr>`).join('') || '<tr><td colspan="4" class="text-center text-white-50">暂无记录</td></tr>';
+
+  // Fill 3 webhooks
+  const fillWh = (prefix, ch) => {
+    const r = wh[ch] || {};
+    document.getElementById(prefix + 'Enabled').checked = !!r.enabled;
+    document.getElementById(prefix + 'EventType').value = r.event_type || '';
+    document.getElementById(prefix + 'UrlFp').textContent = r.url_configured ? `（已保存：${r.url_fingerprint}）` : '（未配置）';
+    document.getElementById(prefix + 'SecFp').textContent = r.secret_configured ? `（已保存：${r.secret_fingerprint}）` : '（未配置）';
+    document.getElementById(prefix + 'LastDelivery').textContent = r.last_delivery_at
+      ? `最近推送：${r.last_delivery_at} · HTTP ${r.last_delivery_status || 0} ${r.last_delivery_error || '成功'}`
+      : '尚未发送测试推送';
+  };
+  fillWh('cfw', 'cfworks');
+  fillWh('mail', 'mail');
+  fillWh('social', 'social');
+
+  document.getElementById('cfwSubStock').checked = !!t.subscribe_shared_stock;
+  const cc = t.cod_alert_config || {};
+  document.getElementById('cfgEuNewQty').value = cc.eu_new_qty ?? 11;
+  document.getElementById('cfgEuNewAmt').value = cc.eu_new_amount ?? 650;
+  document.getElementById('cfgEuOldQty').value = cc.eu_old_qty ?? 15;
+  document.getElementById('cfgEuOldAmt').value = cc.eu_old_amount ?? 900;
+  document.getElementById('cfgAuQty').value = cc.au_qty ?? 9;
+  document.getElementById('cfgAuAmt').value = cc.au_amount ?? 380;
+
+  // Sites table
+  document.getElementById('sitesTbody').innerHTML = (data.sites || []).map((s, idx) => {
+    const dis = s.bound_by_other ? 'disabled' : '';
+    const statusBadge = s.bound_by_other
+      ? `<span class="badge bg-danger">已归 ${escapeHtml(s.bound_owner_name)}</span>`
+      : (s.bound_by_me ? '<span class="badge bg-success">已绑定</span>' : '<span class="badge bg-secondary">可绑定</span>');
+    return `
+      <tr class="${s.bound_by_other ? 'opacity-50' : ''}">
+        <td><input type="checkbox" class="form-check-input site-chk" data-idx="${idx}" ${s.bound_by_me ? 'checked' : ''} ${dis}></td>
+        <td><code>${escapeHtml(s.domain)}</code></td>
+        <td>
+          <select class="form-select form-select-sm bg-black text-white border-secondary site-mode" data-idx="${idx}" ${dis}>
+            <option value="eu_cod" ${s.market_mode==='eu_cod'?'selected':''}>欧洲 COD</option>
+            <option value="au_online" ${s.market_mode==='au_online'?'selected':''}>澳洲实付</option>
+          </select>
+        </td>
+        <td><input type="text" class="form-control form-control-sm bg-black text-white border-secondary site-from" data-idx="${idx}" value="${escapeHtml(s.from_email||'')}" ${dis}></td>
+        <td><input type="text" class="form-control form-control-sm bg-black text-white border-secondary site-slug" data-idx="${idx}" value="${escapeHtml(s.start_slug||'')}" ${dis}></td>
+        <td>${statusBadge}</td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="6" class="text-center text-white-50">当前名下暂无可绑定站点，请联系管理员分配站点负责人</td></tr>';
+
+  // Outbox
+  document.getElementById('outboxTbody').innerHTML = (data.recent_outbox || []).map(o => `
+    <tr>
+      <td class="text-white-50">${escapeHtml((o.created_at||'').replace('T',' ').slice(0,19))}</td>
+      <td><code>${escapeHtml(o.kind)}</code></td>
+      <td>${escapeHtml(o.site_domain || '仓库')}</td>
+      <td>${o.webhook_sent ? '<span class="text-success">已推 HTTP '+(o.last_http_status||202)+'</span>' : '<span class="text-warning">待推</span>'} / ${o.acked ? '已销账' : '未销账'}</td>
+    </tr>`).join('') || '<tr><td colspan="4" class="text-center text-white-50">暂无事件记录</td></tr>';
+
+  // Mail accounts
+  document.getElementById('mailAccountsTbody').innerHTML = (data.mail_accounts || []).map(m => `
+    <tr>
+      <td><code>${escapeHtml(m.email_address)}</code></td>
+      <td><span class="text-info">${escapeHtml(m.credential_fingerprint || '已加密')}</span></td>
+      <td>${m.last_sync_status==='ok' ? '<span class="badge bg-success">正常</span>' : `<span class="badge bg-secondary">${escapeHtml(m.last_sync_status)}</span>`} ${m.last_sync_error ? `<div class="text-danger small">${escapeHtml(m.last_sync_error)}</div>` : ''}</td>
+      <td class="text-white-50">${escapeHtml((m.last_sync_at||'-').replace('T',' ').slice(0,19))}</td>
+      <td class="text-nowrap">
+        <button class="btn btn-outline-info btn-xs py-0 px-2" onclick="testMailAccount(${m.id})">测登录</button>
+        <button class="btn btn-outline-success btn-xs py-0 px-2" onclick="syncMailNow(${m.id})">拉信</button>
+        <button class="btn btn-outline-danger btn-xs py-0 px-2" onclick="deleteMailAccount(${m.id})">删</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="5" class="text-center text-white-50">尚未绑定 Gmail 邮箱</td></tr>';
+
+  // SMTP profiles
+  document.getElementById('smtpTbody').innerHTML = (data.smtp_profiles || []).map(p => `
+    <tr>
+      <td><strong>${escapeHtml(p.name)}</strong></td>
+      <td><code>${escapeHtml(p.smtp_host)}:${p.smtp_port}</code><div class="text-white-50">${escapeHtml(p.smtp_user)} (${escapeHtml(p.password_fingerprint)})</div></td>
+      <td>${(p.domains||[]).length ? escapeHtml(p.domains.join(', ')) : '<span class="text-info">全部默认</span>'}</td>
+      <td>${escapeHtml(p.bcc_email || '-')}</td>
+      <td class="text-nowrap">
+        <button class="btn btn-outline-info btn-xs py-0 px-2" onclick="testSmtp(${p.id})">测握手</button>
+        <button class="btn btn-outline-danger btn-xs py-0 px-2" onclick="deleteSmtp(${p.id})">删</button>
+      </td>
+    </tr>`).join('') || '<tr><td colspan="5" class="text-center text-white-50">尚未配置 Brevo / SMTP 发信通道</td></tr>';
+
+  // Social
+  document.getElementById('socialAdminChatId').value = t.admin_tg_chat_id || '';
+  document.getElementById('socialMirrorMode').value = t.mirror_mode || 'dm';
+  document.getElementById('socialChannelsTbody').innerHTML = (data.social_channels || []).filter(c => c.platform === 'telegram_bot').map(c => `
+    <tr>
+      <td><strong>${escapeHtml(c.display_name)}</strong> <span class="text-white-50">(${escapeHtml(c.channel_key)})</span></td>
+      <td><code>${escapeHtml(c.credential_fingerprint || '-')}</code></td>
+      <td>${c.status==='connected' ? '<span class="badge bg-success">在线</span>' : `<span class="badge bg-secondary">${escapeHtml(c.status)}</span>`}</td>
+      <td><button class="btn btn-outline-danger btn-xs py-0 px-2" onclick="deleteSocialChannel(${c.id})">删除</button></td>
+    </tr>`).join('') || '<tr><td colspan="4" class="text-center text-white-50">尚未绑定 Telegram Bot</td></tr>';
+
+  updateWaUi(d.wa_bridge && d.wa_bridge.detail ? d.wa_bridge.detail : null);
+  const tgu = d.tg_user_bridge && d.tg_user_bridge.detail ? d.tg_user_bridge.detail : null;
+  if (tgu && tgu.authorized) {
+    document.getElementById('tgUserBadge').className = 'badge bg-success';
+    document.getElementById('tgUserBadge').textContent = '已在线 ' + (tgu.me || '');
+  }
+}
+
+function updateWaUi(info) {
+  const badge = document.getElementById('waStatusBadge');
+  const detail = document.getElementById('waDetailText');
+  const qrBox = document.getElementById('waQrBox');
+  if (!info || info.error) {
+    badge.className = 'badge bg-secondary';
+    badge.textContent = '未连接';
+    detail.textContent = info && info.error ? info.error : '尚未绑定 WhatsApp 号码';
+    return;
+  }
+  if (info.connected) {
+    badge.className = 'badge bg-success';
+    badge.textContent = '已在线';
+    detail.textContent = '当前绑定账号：' + (info.me || '已连接');
+    qrBox.innerHTML = '<div class="text-success py-5"><i class="bi bi-check-circle-fill fs-2 d-block mb-1"></i>WhatsApp 已在线运行</div>';
+    if (WA_POLL_TIMER) { clearInterval(WA_POLL_TIMER); WA_POLL_TIMER = null; }
+  } else if (info.qr_data_url) {
+    badge.className = 'badge bg-warning text-dark';
+    badge.textContent = '等待扫码';
+    detail.textContent = '请使用手机 WhatsApp 扫描右侧二维码（有效期约 60 秒）';
+    qrBox.innerHTML = `<img src="${info.qr_data_url}" alt="WhatsApp QR" style="width:190px;height:190px;border-radius:6px;background:#fff;padding:4px;">`;
+  } else {
+    badge.className = 'badge bg-secondary';
+    badge.textContent = info.connecting ? '连接中...' : '未绑定';
+    detail.textContent = info.last_disconnect_reason ? ('最近状态：' + info.last_disconnect_reason) : '点击左侧按钮生成二维码绑定';
+  }
+}
+
+async function loadHub() {
+  try {
+    const data = await hubApi('/api/openbot-hub/me');
+    renderHub(data);
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function createApiToken() {
+  try {
+    const name = document.getElementById('newTokenName').value.trim() || 'OpenBot桌面端';
+    const res = await hubApi('/api/openbot-hub/tokens', { method: 'POST', body: JSON.stringify({ name }) });
+    document.getElementById('newTokenRaw').value = res.token;
+    document.getElementById('newTokenBanner').classList.remove('d-none');
+    showAlert('专属 Token 已生成，请立即复制保存！');
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function revokeToken(id) {
+  if (!confirm('确认吊销该 Token？吊销后对应电脑的 OpenBot 将立即失去访问权限。')) return;
+  try {
+    await hubApi(`/api/openbot-hub/tokens/${id}`, { method: 'DELETE' });
+    showAlert('Token 已吊销', 'warning');
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveSites() {
+  try {
+    const sites = [];
+    document.querySelectorAll('.site-chk').forEach(chk => {
+      if (!chk.checked || chk.disabled) return;
+      const idx = parseInt(chk.dataset.idx, 10);
+      const orig = HUB_STATE.sites[idx];
+      sites.push({
+        domain: orig.domain,
+        market_mode: document.querySelector(`.site-mode[data-idx="${idx}"]`).value,
+        from_email: document.querySelector(`.site-from[data-idx="${idx}"]`).value.trim(),
+        start_slug: document.querySelector(`.site-slug[data-idx="${idx}"]`).value.trim(),
+        brand_name: orig.brand_name,
+      });
+    });
+    const res = await hubApi('/api/openbot-hub/sites', { method: 'POST', body: JSON.stringify({ sites }) });
+    showAlert(`站点白名单已保存（共绑定 ${res.bound_count} 个站），香港监控已热加载。`);
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveWebhook(ch) {
+  const p = ch === 'cfworks' ? 'cfw' : ch;
+  const payload = {
+    enabled: document.getElementById(p + 'Enabled').checked,
+    url: document.getElementById(p + 'Url').value.trim(),
+    secret: document.getElementById(p + 'Secret').value.trim(),
+    event_type: document.getElementById(p + 'EventType').value.trim(),
+  };
+  if (ch === 'cfworks') {
+    payload.subscribe_shared_stock = document.getElementById('cfwSubStock').checked;
+    payload.cod_alert_config = {
+      eu_new_qty: parseInt(document.getElementById('cfgEuNewQty').value, 10) || 11,
+      eu_new_amount: parseInt(document.getElementById('cfgEuNewAmt').value, 10) || 650,
+      eu_old_qty: parseInt(document.getElementById('cfgEuOldQty').value, 10) || 15,
+      eu_old_amount: parseInt(document.getElementById('cfgEuOldAmt').value, 10) || 900,
+      au_qty: parseInt(document.getElementById('cfgAuQty').value, 10) || 9,
+      au_amount: parseInt(document.getElementById('cfgAuAmt').value, 10) || 380,
+    };
+  }
+  try {
+    await hubApi(`/api/openbot-hub/webhooks/${ch}`, { method: 'POST', body: JSON.stringify(payload) });
+    document.getElementById(p + 'Url').value = '';
+    document.getElementById(p + 'Secret').value = '';
+    showAlert(`${ch} Webhook 配置已加密保存并通知后台热生效。`);
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function testWebhook(ch) {
+  try {
+    const res = await hubApi(`/api/openbot-hub/webhooks/${ch}/test`, { method: 'POST', body: '{}' });
+    showAlert(`签名测试包投递成功（HTTP ${res.http_status}，ID=${res.delivery_id}），请查看您的 OpenBot 是否已唤醒！`);
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveMailAccount() {
+  const email_address = document.getElementById('newMailAddr').value.trim();
+  const app_password = document.getElementById('newMailPwd').value.trim();
+  const brand_domains = document.getElementById('newMailBrands').value.split(',').map(x => x.trim()).filter(Boolean);
+  try {
+    await hubApi('/api/openbot-hub/mail/accounts', { method: 'POST', body: JSON.stringify({ email_address, app_password, brand_domains, enabled: true }) });
+    document.getElementById('newMailPwd').value = '';
+    showAlert(`邮箱 ${email_address} 已加密保存，建议点击「测登录」验通。`);
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function testMailAccount(id) {
+  try {
+    const res = await hubApi(`/api/openbot-hub/mail/accounts/${id}/test`, { method: 'POST', body: '{}' });
+    showAlert(res.message || 'IMAP 登录成功');
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function syncMailNow(id) {
+  try {
+    const res = await hubApi(`/api/openbot-hub/mail/accounts/${id}/sync-now`, { method: 'POST', body: '{}' });
+    showAlert('立即同步完成：' + JSON.stringify(res.result || {}));
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function deleteMailAccount(id) {
+  if (!confirm('确认删除该邮箱配置？')) return;
+  try {
+    await hubApi(`/api/openbot-hub/mail/accounts/${id}`, { method: 'DELETE' });
+    showAlert('邮箱已移除', 'warning');
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveSmtpProfile() {
+  const payload = {
+    name: document.getElementById('smtpName').value.trim(),
+    smtp_host: document.getElementById('smtpHost').value.trim(),
+    smtp_port: parseInt(document.getElementById('smtpPort').value, 10) || 587,
+    smtp_user: document.getElementById('smtpUser').value.trim(),
+    smtp_password: document.getElementById('smtpPass').value.trim(),
+    default_from_name: document.getElementById('smtpFromName').value.trim(),
+    bcc_email: document.getElementById('smtpBcc').value.trim(),
+    domains: document.getElementById('smtpDomains').value.split(',').map(x => x.trim()).filter(Boolean),
+    enabled: true,
+  };
+  try {
+    await hubApi('/api/openbot-hub/mail/smtp', { method: 'POST', body: JSON.stringify(payload) });
+    document.getElementById('smtpPass').value = '';
+    showAlert('Brevo / SMTP 发信通道已加密保存，请点击「测握手」验证。');
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function testSmtp(id) {
+  try {
+    const res = await hubApi(`/api/openbot-hub/mail/smtp/${id}/test`, { method: 'POST', body: '{}' });
+    showAlert(res.message || 'SMTP 握手成功');
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function deleteSmtp(id) {
+  if (!confirm('确认删除该发信通道？')) return;
+  try {
+    await hubApi(`/api/openbot-hub/mail/smtp/${id}`, { method: 'DELETE' });
+    showAlert('发信通道已删除', 'warning');
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveSocialSettings() {
+  try {
+    await hubApi('/api/openbot-hub/social/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        admin_tg_chat_id: document.getElementById('socialAdminChatId').value.trim(),
+        mirror_mode: document.getElementById('socialMirrorMode').value,
+      }),
+    });
+    showAlert('社媒镜像与告警设置已保存');
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveTgBot() {
+  const channel_key = document.getElementById('tgBotKey').value.trim() || 'main_bot';
+  const bot_token = document.getElementById('tgBotToken').value.trim();
+  const start_map = {};
+  (HUB_STATE.sites || []).filter(s => s.bound_by_me && s.start_slug).forEach(s => { start_map[s.start_slug] = s.domain; });
+  try {
+    const res = await hubApi('/api/openbot-hub/social/tg-bot', { method: 'POST', body: JSON.stringify({ channel_key, bot_token, start_map, enabled: true }) });
+    document.getElementById('tgBotToken').value = '';
+    showAlert(`Telegram Bot ${res.display_name} 校验通过并已热加载长轮询！`);
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function deleteSocialChannel(id) {
+  if (!confirm('确认删除该社媒通道？')) return;
+  try {
+    await hubApi(`/api/openbot-hub/social/channels/${id}`, { method: 'DELETE' });
+    showAlert('已删除社媒通道', 'warning');
+    loadHub();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function requestWaQr() {
+  try {
+    document.getElementById('waQrBox').innerHTML = '<div class="text-info small py-5">正在拉取 WhatsApp 二维码...</div>';
+    const res = await hubApi('/api/openbot-hub/social/wa/qr', { method: 'POST', body: '{}' });
+    updateWaUi(res);
+    if (WA_POLL_TIMER) clearInterval(WA_POLL_TIMER);
+    WA_POLL_TIMER = setInterval(refreshWaStatus, 3500);
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function refreshWaStatus() {
+  try {
+    const res = await hubApi('/api/openbot-hub/social/wa/status');
+    updateWaUi(res);
+  } catch (e) { /* silent on background poll */ }
+}
+
+async function logoutWa() {
+  if (!confirm('确认注销当前 WhatsApp 桥接会话？注销后需重新扫码绑定。')) return;
+  try {
+    await hubApi('/api/openbot-hub/social/wa/logout', { method: 'POST', body: '{}' });
+    showAlert('已注销 WhatsApp 会话', 'warning');
+    refreshWaStatus();
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function saveTgUserConfig() {
+  try {
+    await hubApi('/api/openbot-hub/social/tg-user/config', {
+      method: 'POST',
+      body: JSON.stringify({
+        api_id: document.getElementById('tgApiId').value.trim(),
+        api_hash: document.getElementById('tgApiHash').value.trim(),
+      }),
+    });
+    showAlert('Telegram 个人号凭据已保存，点击「生成登录码」扫码绑定。');
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function requestTgUserQr() {
+  try {
+    const res = await hubApi('/api/openbot-hub/social/tg-user/qr', { method: 'POST', body: '{}' });
+    if (res.qr_data_url) {
+      document.getElementById('tgUserQrBox').innerHTML = `<img src="${res.qr_data_url}" style="width:180px;height:180px;background:#fff;padding:4px;border-radius:6px;"><div class="small text-info mt-1">打开手机 Telegram → 设置 → 设备 → 关联桌面设备扫码</div>`;
+    } else if (res.authorized) {
+      showAlert('Telegram 个人号已处于登录在线状态：' + (res.me || ''));
+    }
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function loadAdminOverview() {
+  try {
+    const data = await hubApi('/api/openbot-hub/admin/overview');
+    document.getElementById('adminUsersTbody').innerHTML = (data.users || []).map(u => {
+      const tid = u.tenant_id;
+      const wh = u.webhooks || {};
+      const chBadge = (k, lbl) => wh[k] && wh[k].enabled ? `<span class="badge bg-success me-1">${lbl}</span>` : `<span class="badge bg-secondary me-1">${lbl}</span>`;
+      const permCheck = (field, lbl) => tid ? `
+        <label class="me-2 text-nowrap"><input type="checkbox" class="form-check-input me-1" ${u[field]?'checked':''} onchange="adminSetPerm(${tid}, '${field}', this.checked)">${lbl}</label>` : '<span class="text-white-50">未开通</span>';
+      return `
+        <tr>
+          <td><strong>${escapeHtml(u.username)}</strong> <span class="text-white-50">(${escapeHtml(u.name||'')})</span></td>
+          <td>名下 ${u.owned_sites_count} / 已绑 <strong>${(u.bound_domains||[]).length}</strong></td>
+          <td>
+            <div class="form-check form-switch d-inline-block">
+              <input class="form-check-input" type="checkbox" ${u.can_use_openbot?'checked':''} ${u.username==='admin'?'disabled':''} onchange="adminToggleUser(${u.id}, this.checked)">
+            </div>
+          </td>
+          <td>${chBadge('cfworks','订单')}${chBadge('mail','邮件')}${chBadge('social','社媒')} <span class="text-white-50 ms-1">邮:${u.mail_accounts_count}</span></td>
+          <td>
+            ${permCheck('allow_mail_send','回信')}
+            ${permCheck('allow_order_cancel_cod','取消COD')}
+            ${permCheck('allow_order_cancel_paid','取消实付')}
+            ${permCheck('allow_order_note','黄标备注')}
+            ${permCheck('allow_social_send','社媒回复')}
+            ${permCheck('subscribe_shared_stock','共享库存')}
+          </td>
+        </tr>`;
+    }).join('');
+
+    document.getElementById('adminAuditsTbody').innerHTML = (data.audits || []).map(a => `
+      <tr>
+        <td class="text-white-50">${escapeHtml((a.created_at||'').replace('T',' ').slice(0,19))}</td>
+        <td><code>${escapeHtml(a.slug)}</code></td>
+        <td>${escapeHtml(a.actor_id)}</td>
+        <td><code>${escapeHtml(a.action)}</code></td>
+        <td>${escapeHtml(a.target_ref)}</td>
+        <td>${a.status==='ok'?'<span class="text-success">OK</span>':'<span class="text-danger">'+escapeHtml(a.status)+'</span>'}</td>
+      </tr>`).join('');
+  } catch (e) { showAlert(e.message, 'danger'); }
+}
+
+async function adminToggleUser(userId, enabled) {
+  try {
+    const autoBind = enabled ? confirm('是否顺便自动为该同事绑定其名下全部未冲突站点？\n点击「确定」自动绑定，点击「取消」由同事自行勾选。') : false;
+    const res = await hubApi(`/api/openbot-hub/admin/users/${userId}/toggle`, { method: 'POST', body: JSON.stringify({ enabled, auto_bind_sites: autoBind }) });
+    showAlert(enabled ? `已开通该同事 OpenBot 权限（自动绑定 ${res.auto_bound_sites.length} 站）` : '已停用该同事 OpenBot 权限', enabled ? 'success' : 'warning');
+    loadAdminOverview();
+  } catch (e) { showAlert(e.message, 'danger'); loadAdminOverview(); }
+}
+
+async function adminSetPerm(tenantId, field, val) {
+  try {
+    await hubApi(`/api/openbot-hub/admin/tenants/${tenantId}/permissions`, { method: 'POST', body: JSON.stringify({ [field]: val }) });
+    showAlert('租户写权限已更新并立即生效');
+  } catch (e) { showAlert(e.message, 'danger'); loadAdminOverview(); }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.getElementById('hubKpiRow')) loadHub();
+});
+</script>
+{% endblock %}
