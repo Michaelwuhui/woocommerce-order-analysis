@@ -2100,6 +2100,7 @@
                 sameNotice.classList.remove('d-none');
                 crossRadios.classList.add('d-none');
                 document.getElementById('modPriceKeepRadio').checked = true;
+                document.getElementById('modSelectedProductTitle').textContent = '';
                 loadProductOptionsForMod(_modItemState.origItem.product_id);
             } else {
                 sameNotice.classList.add('d-none');
@@ -2109,6 +2110,23 @@
                 updateModPricePreview();
                 searchSiteProductsForMod(1);
             }
+        }
+
+        function _modParseJsonResponse(res, fallbackMsg) {
+            if (res && typeof res.text === 'function') {
+                return res.text().then(function (txt) {
+                    try {
+                        return txt ? JSON.parse(txt) : {};
+                    } catch (e) {
+                        var statusHint = res.status ? ('HTTP ' + res.status) : '响应异常';
+                        return {
+                            success: false,
+                            error: (fallbackMsg || '站点接口返回异常') + '（' + statusHint + '，可能源站限流、超时或登录过期，请刷新后重试）'
+                        };
+                    }
+                });
+            }
+            return res.json();
         }
 
         function searchSiteProductsForMod(page) {
@@ -2122,7 +2140,7 @@
                 + (q ? '&q=' + encodeURIComponent(q) : '');
 
             fetch(url)
-                .then(function (r) { return r.json(); })
+                .then(function (r) { return _modParseJsonResponse(r, '读取产品列表失败'); })
                 .then(function (data) {
                     if (!data.success) {
                         container.innerHTML = '<div class="text-danger small py-2">' + _modEsc(data.error || '读取产品列表失败') + '</div>';
@@ -2182,7 +2200,7 @@
             var url = '/api/order/' + encodeURIComponent(_modItemState.order.id)
                 + '/item-options?product_id=' + encodeURIComponent(productId);
             fetch(url)
-                .then(function (r) { return r.json(); })
+                .then(function (r) { return _modParseJsonResponse(r, '拉取口味列表失败'); })
                 .then(function (data) {
                     if (!data.success) {
                         listEl.innerHTML = '<div class="text-danger small py-2">' + _modEsc(data.error || '拉取口味列表失败') + '</div>';

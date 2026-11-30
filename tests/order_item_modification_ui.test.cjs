@@ -247,3 +247,30 @@ test('跨款更换产品：支持切换同步新产品售价并提交完整修�
     assert.equal(getReloadedId(), '1-9002');
     assert.equal(sandbox.window._orderItemModifiedReloadNeeded, true);
 });
+
+
+test('上游网关返回 HTML 错误页时展示清晰中文提示，且切回同款模式重置标题', async () => {
+    const { sandbox, elements } = loadModScriptContext();
+    sandbox.openModifyOrderItemModal(0);
+    await new Promise((r) => setImmediate(r));
+
+    // 先切换到跨款模式（会设置“请先在上方点选一款目标产品”）
+    sandbox.switchModifyItemMode('other');
+    await new Promise((r) => setImmediate(r));
+    assert.ok(elements.modSelectedProductTitle.textContent.includes('请先在上方点选'));
+
+    // 模拟网关（如 Cloudflare 502）返回 HTML 而非 JSON
+    sandbox.fetch = async () => ({
+        status: 502,
+        text: async () => '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head></html>',
+    });
+
+    sandbox.switchModifyItemMode('same');
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    assert.equal(elements.modSelectedProductTitle.textContent, '');
+    assert.ok(elements.modFlavorOptionsList.innerHTML.includes('拉取口味列表失败'));
+    assert.ok(elements.modFlavorOptionsList.innerHTML.includes('HTTP 502'));
+    assert.ok(!elements.modFlavorOptionsList.innerHTML.includes('SyntaxError'));
+});
