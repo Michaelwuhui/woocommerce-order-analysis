@@ -7525,6 +7525,7 @@ def settings():
             site_managers=site_managers,
             exchange_rates=[],
             currencies=[],
+            wise_rate_config=None,
             product_masters=[],
             masters_lookup={},
             site_sync_only=True,
@@ -7557,6 +7558,10 @@ def settings():
     currencies = conn.execute('SELECT DISTINCT currency FROM orders WHERE currency IS NOT NULL').fetchall()
     currency_list = [c['currency'] for c in currencies if c['currency']]
 
+    # 读取 Wise 每月20日汇率自动同步配置与最近执行状态
+    from wise_exchange_rates import get_wise_auto_rate_config
+    wise_rate_config = get_wise_auto_rate_config(conn)
+
     # Get product masters (for the multistore dropdown + management section)
     pm_rows = conn.execute('''
         SELECT id, label, url, consumer_key, api_status, last_api_error,
@@ -7587,6 +7592,7 @@ def settings():
                           site_managers=site_managers,
                           exchange_rates=exchange_rates,
                           currencies=currency_list,
+                          wise_rate_config=wise_rate_config,
                           product_masters=product_masters_list,
                           masters_lookup=masters_lookup,
                           site_sync_only=False,
@@ -7650,6 +7656,69 @@ def delete_exchange_rate(rate_id):
     conn.commit()
     conn.close()
     return jsonify({'success': True, 'message': '汇率已删除'})
+
+
+@app.route('/api/exchange-rates/auto-config', methods=['GET', 'POST'])
+@login_required
+@admin_required
+def exchange_rates_auto_config_api():
+    """获取或保存 Wise 每月20日自动汇率同步配置。"""
+    from wise_exchange_rates import get_wise_auto_rate_config, save_wise_auto_rate_config
+    conn = get_db_connection()
+    try:
+        if request.method == 'GET':
+            return jsonify({'success': True, 'config': get_wise_auto_rate_config(conn)})
+
+        data = request.get_json(silent=True) or {}
+        enabled = data.get('enabled')
+        target_day = data.get('target_day')
+        currencies = data.get('currencies')
+        cfg = save_wise_auto_rate_config(
+            conn,
+            enabled=bool(enabled) if enabled is not None else None,
+            target_day=int(target_day) if target_day is not None else None,
+            currencies=currencies,
+        )
+        return jsonify({'success': True, 'message': 'Wise 自动汇率配置已保存', 'config': cfg})
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+    except Exception as exc:
+        return jsonify({'success': False, 'error': f'保存配置失败: {exc}'}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/exchange-rates/sync-wise', methods=['POST'])
+@login_required
+@admin_required
+def sync_exchange_rates_from_wise_api():
+    """按月份从 Wise 获取每月指定日（默认20日）历史汇率并预览或入库。"""
+    from wise_exchange_rates import sync_wise_rates_for_month
+    data = request.get_json(silent=True) or {}
+    year_month = (data.get('year_month') or '').strip() or None
+    currencies = data.get('currencies')
+    if isinstance(currencies, str) and not currencies.strip():
+        currencies = None
+    overwrite = bool(data.get('overwrite', False))
+    dry_run = bool(data.get('dry_run', False))
+
+    conn = get_db_connection()
+    try:
+        summary = sync_wise_rates_for_month(
+            conn,
+            year_month=year_month,
+            currencies=currencies,
+            overwrite=overwrite,
+            dry_run=dry_run,
+            trigger='manual',
+        )
+        return jsonify(summary), (200 if summary.get('success') else 207)
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+    except Exception as exc:
+        return jsonify({'success': False, 'error': f'从 Wise 同步汇率失败: {exc}'}), 500
+    finally:
+        conn.close()
 
 
 @app.route('/api/sites/import-from-script', methods=['POST'])

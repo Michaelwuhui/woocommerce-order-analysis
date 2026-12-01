@@ -895,12 +895,48 @@
 <!-- Exchange Rates Card -->
 <div class="card data-card mb-4">
     <div
-        class="card-header border-bottom border-secondary border-opacity-25 bg-transparent py-3 d-flex justify-content-between align-items-center">
+        class="card-header border-bottom border-secondary border-opacity-25 bg-transparent py-3 d-flex flex-wrap gap-2 justify-content-between align-items-center">
         <h5 class="card-title text-white mb-0"><i class="bi bi-currency-exchange me-2"></i>汇率设置 (转换为人民币)</h5>
-        <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#addExchangeRateModal">
-            <i class="bi bi-plus-lg me-1"></i>添加汇率
-        </button>
+        <div class="d-flex flex-wrap gap-2">
+            <button class="btn btn-sm btn-outline-info" data-bs-toggle="modal" data-bs-target="#syncWiseRatesModal">
+                <i class="bi bi-cloud-download me-1"></i>从 Wise 同步20日汇率
+            </button>
+            <button class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#addExchangeRateModal">
+                <i class="bi bi-plus-lg me-1"></i>添加汇率
+            </button>
+        </div>
     </div>
+    {% if wise_rate_config %}
+    <div class="px-4 py-3 border-bottom border-secondary border-opacity-25" style="background: rgba(13, 202, 240, 0.05);">
+        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+            <div class="d-flex flex-wrap align-items-center gap-3">
+                <div class="form-check form-switch mb-0">
+                    <input class="form-check-input" type="checkbox" role="switch" id="wiseAutoRateEnabled"
+                        {% if wise_rate_config.enabled %}checked{% endif %}>
+                    <label class="form-check-label text-white small fw-semibold" for="wiseAutoRateEnabled">
+                        每月 {{ wise_rate_config.target_day }} 日自动从 Wise 获取历史汇率
+                    </label>
+                </div>
+                <div class="input-group input-group-sm" style="width: 260px;">
+                    <span class="input-group-text bg-black bg-opacity-25 text-white-50 border-secondary">币种</span>
+                    <input type="text" class="form-control bg-black bg-opacity-25 text-white border-secondary"
+                        id="wiseAutoRateCurrencies" value="{{ wise_rate_config.currencies|join(', ') }}"
+                        placeholder="PLN, AUD, CZK, HUF">
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-light" id="saveWiseAutoConfigBtn">
+                    <i class="bi bi-check2 me-1"></i>保存自动设置
+                </button>
+            </div>
+            <div class="small text-white-50" id="wiseAutoRateStatusText">
+                {% if wise_rate_config.last_status %}
+                    最近同步：{{ wise_rate_config.last_status.run_at_bj }}（{{ wise_rate_config.last_status.year_month }}，更新 {{ wise_rate_config.last_status.updated_count }} / 跳过 {{ wise_rate_config.last_status.skipped_count }}{% if wise_rate_config.last_status.failed_count %} / <span class="text-danger">失败 {{ wise_rate_config.last_status.failed_count }}</span>{% endif %}）
+                {% else %}
+                    每日北京时间 09:05 自动检查并补录最近已满 {{ wise_rate_config.target_day }} 日的月份（不覆盖手工值）
+                {% endif %}
+            </div>
+        </div>
+    </div>
+    {% endif %}
     <div class="card-body p-0">
         <div class="table-responsive" style="max-height: 300px; overflow-y: auto;">
             <table class="table table-dark table-hover align-middle mb-0" style="--bs-table-bg: transparent;">
@@ -993,6 +1029,54 @@
                 <button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">取消</button>
                 <button type="button" class="btn btn-primary" id="saveExchangeRateBtn">
                     <i class="bi bi-check-lg me-1"></i>保存
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Sync Wise 20th Historical Rates Modal -->
+<div class="modal fade" id="syncWiseRatesModal" tabindex="-1">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content bg-dark border border-secondary border-opacity-25">
+            <div class="modal-header border-bottom border-secondary border-opacity-25">
+                <h5 class="modal-title text-white"><i class="bi bi-cloud-download me-2 text-info"></i>从 Wise 同步每月20日历史汇率</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3 mb-3">
+                    <div class="col-md-5">
+                        <label class="form-label text-white-50">目标月份 <span class="text-danger">*</span></label>
+                        <input type="month" class="form-control bg-black bg-opacity-25 text-white border-secondary"
+                            id="wiseSyncYearMonth"
+                            value="{{ wise_rate_config.latest_eligible_month if wise_rate_config else '' }}">
+                        <small class="text-muted">将自动抓取该月 {{ wise_rate_config.target_day if wise_rate_config else 20 }} 日的 Wise 官方历史汇率</small>
+                    </div>
+                    <div class="col-md-7">
+                        <label class="form-label text-white-50">同步币种（逗号分隔）</label>
+                        <input type="text" class="form-control bg-black bg-opacity-25 text-white border-secondary"
+                            id="wiseSyncCurrencies"
+                            value="{{ wise_rate_config.currencies|join(', ') if wise_rate_config else 'PLN, AUD, CZK, HUF' }}"
+                            placeholder="PLN, AUD, CZK, HUF">
+                        <small class="text-muted">留空则使用默认自动同步币种</small>
+                    </div>
+                </div>
+                <div class="form-check mb-3">
+                    <input class="form-check-input" type="checkbox" id="wiseSyncOverwrite">
+                    <label class="form-check-label text-white-50 small" for="wiseSyncOverwrite">
+                        覆盖该月份已存在的汇率记录（默认不勾选，仅补录缺失币种以保护手工修改值）
+                    </label>
+                </div>
+                <div id="wiseSyncResultBox" class="d-none rounded border border-secondary border-opacity-25 p-3"
+                    style="background: rgba(15, 23, 42, 0.6);"></div>
+            </div>
+            <div class="modal-footer border-top border-secondary border-opacity-25">
+                <button type="button" class="btn btn-outline-light" data-bs-dismiss="modal">关闭</button>
+                <button type="button" class="btn btn-outline-info" id="previewWiseRatesBtn">
+                    <i class="bi bi-eye me-1"></i>预览 Wise 汇率
+                </button>
+                <button type="button" class="btn btn-primary" id="runWiseRatesSyncBtn">
+                    <i class="bi bi-cloud-check me-1"></i>立即同步并保存
                 </button>
             </div>
         </div>
@@ -3775,6 +3859,127 @@ function deleteWarehouse(id, name) {
                 });
         });
     });
+
+    // === Wise 每月20日汇率自动配置与一键同步 ===
+    const saveWiseAutoConfigBtn = document.getElementById('saveWiseAutoConfigBtn');
+    if (saveWiseAutoConfigBtn) {
+        saveWiseAutoConfigBtn.addEventListener('click', function () {
+            const enabled = !!document.getElementById('wiseAutoRateEnabled')?.checked;
+            const currencies = (document.getElementById('wiseAutoRateCurrencies')?.value || '').trim();
+            const origHtml = this.innerHTML;
+            this.disabled = true;
+            this.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>保存中...';
+            fetch('/api/exchange-rates/auto-config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: enabled, currencies: currencies })
+            })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success) {
+                        if (data.config && data.config.currencies) {
+                            const txt = data.config.currencies.join(', ');
+                            const inp1 = document.getElementById('wiseAutoRateCurrencies');
+                            const inp2 = document.getElementById('wiseSyncCurrencies');
+                            if (inp1) inp1.value = txt;
+                            if (inp2) inp2.value = txt;
+                        }
+                        alert(data.message || '自动同步配置已保存');
+                    } else {
+                        alert('保存失败: ' + (data.error || '未知错误'));
+                    }
+                })
+                .catch(err => alert('请求失败: ' + err))
+                .finally(() => {
+                    this.disabled = false;
+                    this.innerHTML = origHtml;
+                });
+        });
+    }
+
+    function runWiseSyncRequest(dryRun, triggerBtn) {
+        const ym = (document.getElementById('wiseSyncYearMonth')?.value || '').trim();
+        const currencies = (document.getElementById('wiseSyncCurrencies')?.value || '').trim();
+        const overwrite = !!document.getElementById('wiseSyncOverwrite')?.checked;
+        const box = document.getElementById('wiseSyncResultBox');
+        if (!ym) {
+            alert('请先选择目标月份');
+            return;
+        }
+        const origHtml = triggerBtn.innerHTML;
+        triggerBtn.disabled = true;
+        triggerBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>正在从 Wise 拉取...';
+        box.classList.remove('d-none');
+        box.innerHTML = '<div class="text-white-50 small"><span class="spinner-border spinner-border-sm me-2"></span>正在连接 Wise 获取 ' + ym + '-20 历史汇率，请稍候...</div>';
+
+        fetch('/api/exchange-rates/sync-wise', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                year_month: ym,
+                currencies: currencies,
+                overwrite: overwrite,
+                dry_run: dryRun
+            })
+        })
+            .then(res => res.text().then(txt => {
+                try { return JSON.parse(txt); } catch (e) {
+                    return { success: false, error: '接口返回异常（HTTP ' + res.status + '）' };
+                }
+            }))
+            .then(data => {
+                if (!data || (!data.results && !data.success)) {
+                    box.innerHTML = '<div class="text-danger small">' + (data && data.error ? data.error : '同步失败') + '</div>';
+                    return;
+                }
+                const rowsHtml = (data.results || []).map(item => {
+                    const badge = item.status === 'updated'
+                        ? '<span class="badge bg-success">已保存</span>'
+                        : item.status === 'dry_run'
+                            ? '<span class="badge bg-info text-dark">预览</span>'
+                            : item.status === 'skipped'
+                                ? '<span class="badge bg-secondary">已跳过</span>'
+                                : '<span class="badge bg-danger">失败</span>';
+                    const rateTxt = item.rate_to_cny != null ? ('1 ' + item.currency + ' = ¥' + Number(item.rate_to_cny).toFixed(4) + ' (' + item.rate_to_cny + ')') : '-';
+                    const detailTxt = item.error
+                        ? '<span class="text-danger">' + item.error + '</span>'
+                        : (item.message || (item.provider_timestamp_utc ? ('快照: ' + item.provider_timestamp_utc) : ''));
+                    const linkHtml = item.source_url
+                        ? ' <a href="' + item.source_url + '" target="_blank" rel="noopener" class="text-info ms-1">Wise原页</a>'
+                        : '';
+                    return '<tr><td><strong>' + item.currency + '</strong></td><td>' + badge + '</td><td>' + rateTxt + '</td><td class="small text-white-50">' + detailTxt + linkHtml + '</td></tr>';
+                }).join('');
+                const titleText = dryRun
+                    ? ('预览完成（目标日期 ' + data.target_date + '，未写入数据库）')
+                    : ('同步完成（目标日期 ' + data.target_date + '）：更新 ' + data.updated_count + ' 个，跳过 ' + data.skipped_count + ' 个，失败 ' + data.failed_count + ' 个');
+                box.innerHTML = '<div class="small fw-semibold mb-2 ' + (data.failed_count ? 'text-warning' : 'text-success') + '">' + titleText + '</div>'
+                    + '<div class="table-responsive"><table class="table table-dark table-sm mb-0 align-middle"><thead><tr><th>币种</th><th>状态</th><th>汇率</th><th>说明</th></tr></thead><tbody>'
+                    + rowsHtml + '</tbody></table></div>';
+                if (!dryRun && data.updated_count > 0) {
+                    setTimeout(() => location.reload(), 1500);
+                }
+            })
+            .catch(err => {
+                box.innerHTML = '<div class="text-danger small">网络请求失败：' + err + '</div>';
+            })
+            .finally(() => {
+                triggerBtn.disabled = false;
+                triggerBtn.innerHTML = origHtml;
+            });
+    }
+
+    const previewWiseRatesBtn = document.getElementById('previewWiseRatesBtn');
+    if (previewWiseRatesBtn) {
+        previewWiseRatesBtn.addEventListener('click', function () {
+            runWiseSyncRequest(true, this);
+        });
+    }
+    const runWiseRatesSyncBtn = document.getElementById('runWiseRatesSyncBtn');
+    if (runWiseRatesSyncBtn) {
+        runWiseRatesSyncBtn.addEventListener('click', function () {
+            runWiseSyncRequest(false, this);
+        });
+    }
 
     // === 同步日志中心 - 数据加载函数 ===
 
