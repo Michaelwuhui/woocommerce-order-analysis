@@ -1017,6 +1017,37 @@ def get_user_allowed_sources(user_id, is_admin=False, is_viewer=False):
     return _resolve_user_sites(user_id)
 
 
+def get_user_customer_info_sources(user=None, conn=None):
+    """获取当前用户被允许查看客户隐私信息（姓名/邮箱/电话/地址/邮件/导出）的站点列表。
+    返回 None 表示全局可见（仅 admin / michael / 具备 can_manage_users 的全局管理员），
+    否则返回本人负责站点与授权国家/站点的 URL 列表。
+    支持在内部 test_request_context 中通过 g._override_customer_sources 继承外层用户范围。"""
+    if has_request_context() and hasattr(g, '_override_customer_sources'):
+        return g._override_customer_sources
+    from customer_privacy_scope import get_user_customer_info_sources as _resolve_customer_sources
+    target_user = current_user if user is None else user
+    return _resolve_customer_sources(target_user, conn=conn, conn_factory=get_db_connection)
+
+
+def _can_view_customer_source(source_url, customer_sources):
+    """判断某来源站点的客户信息是否在当前用户可见范围内。"""
+    from customer_privacy_scope import can_view_order_customer_info
+    return can_view_order_customer_info(source_url, customer_sources)
+
+
+def _mask_order_customer_dict(order_dict):
+    """对非本人负责站点的订单字典彻底清除客户隐私字段。"""
+    from customer_privacy_scope import mask_order_customer_fields
+    order_dict['customer_attrs'] = None
+    return mask_order_customer_fields(order_dict)
+
+
+def _customer_scope_sql(customer_sources, column='source'):
+    """返回客户信息范围 SQL 条件片段与参数。"""
+    from customer_privacy_scope import customer_scope_sql_clause
+    return customer_scope_sql_clause(customer_sources, column=column)
+
+
 def _resolve_user_sites(user_id):
     """Site URLs a user is scoped to, resolved live from the 3 permission tables
     (country grants ∪ explicit single-site grants − exclusions). Role-INDEPENDENT —
@@ -2063,18 +2094,24 @@ def dashboard():
         LIMIT 10
     ''', recent_params).fetchall()
     
+    # 客户隐私范围：首页大盘统计保留全站，但非本人负责站点的近期订单客户信息彻底脱敏
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+
     # Process recent orders to get product count
     processed_orders = []
     for order in recent_orders:
         order_dict = dict(order)
         items = parse_json_field(order['line_items'])
         order_dict['product_count'] = sum(item.get('quantity', 0) for item in items) if isinstance(items, list) else 0
-        
-        # Parse customer info from billing
-        billing = parse_json_field(order['billing'])
-        order_dict['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip() if billing else ''
-        order_dict['customer_email'] = billing.get('email', '') if billing else ''
-        
+
+        if _can_view_customer_source(order['source'], customer_sources):
+            billing = parse_json_field(order['billing'])
+            order_dict['customer_hidden'] = False
+            order_dict['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip() if billing else ''
+            order_dict['customer_email'] = billing.get('email', '') if billing else ''
+        else:
+            _mask_order_customer_dict(order_dict)
+
         processed_orders.append(order_dict)
     
     # Trend data based on filter - daily for single month, monthly for longer periods
@@ -2184,7 +2221,7 @@ def dashboard():
     
     # 计算近期订单的客户等级（结合问题退货、拒收风险索引与黑名单统一降级熔断）
     import customer_tier_service as _cts
-    customer_emails = list({o['customer_email'] for o in processed_orders if o.get('customer_email')})
+    customer_emails = list({o['customer_email'] for o in processed_orders if not o.get('customer_hidden') and o.get('customer_email')})
     customer_attributes = {}
     dash_risk_idx = _build_risk_index(conn)
     blocked_phones = set()
@@ -2371,6 +2408,7 @@ def orders():
     
     # Get user's allowed sources for permission filtering
     allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
     
     # Get filter parameters
     source_filter = request.args.get('source', '')
@@ -2467,17 +2505,30 @@ def orders():
         # line_items; generic shipping_lines) and our shipping_logs. Short inputs
         # stay on the fast number/id path to avoid false positives.
         if len(search) >= 6:
-            conditions.append('''(
-                number LIKE ?
-                OR id LIKE ?
-                OR billing LIKE ?
-                OR shipping LIKE ?
-                OR meta_data LIKE ?
-                OR line_items LIKE ?
-                OR shipping_lines LIKE ?
-                OR id IN (SELECT order_id FROM shipping_logs WHERE tracking_number LIKE ?)
-            )''')
-            params.extend([like_term] * 8)
+            if customer_sources is None:
+                conditions.append('''(
+                    number LIKE ?
+                    OR id LIKE ?
+                    OR billing LIKE ?
+                    OR shipping LIKE ?
+                    OR meta_data LIKE ?
+                    OR line_items LIKE ?
+                    OR shipping_lines LIKE ?
+                    OR id IN (SELECT order_id FROM shipping_logs WHERE tracking_number LIKE ?)
+                )''')
+                params.extend([like_term] * 8)
+            else:
+                # 防止通过搜索他人客户邮箱/手机号/地址反查非本人负责站点订单
+                cs_clause, cs_params = _customer_scope_sql(customer_sources, column='source')
+                conditions.append(f'''(
+                    number LIKE ?
+                    OR id LIKE ?
+                    OR line_items LIKE ?
+                    OR shipping_lines LIKE ?
+                    OR id IN (SELECT order_id FROM shipping_logs WHERE tracking_number LIKE ?)
+                    OR (({cs_clause}) AND (billing LIKE ? OR shipping LIKE ? OR meta_data LIKE ?))
+                )''')
+                params.extend([like_term] * 5 + cs_params + [like_term] * 3)
         else:
             conditions.append('(number LIKE ? OR id LIKE ?)')
             params.extend([like_term, like_term])
@@ -2636,27 +2687,31 @@ def orders():
         else:
             od['product_count'] = 0
             od['products'] = []
-        billing = parse_json_field(order['billing'])
-        shipping = parse_json_field(order['shipping']) if 'shipping' in od else {}
-        od['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip()
-        od['customer_email'] = billing.get('email', '')
+        if _can_view_customer_source(order['source'], customer_sources):
+            billing = parse_json_field(order['billing'])
+            shipping = parse_json_field(order['shipping']) if 'shipping' in od else {}
+            od['customer_hidden'] = False
+            od['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip()
+            od['customer_email'] = billing.get('email', '')
 
-        # Extract DPD address for list display
-        meta_data = parse_json_field(order['meta_data'])
-        custom_fields = extract_custom_billing_fields(meta_data)
+            # Extract DPD address for list display
+            meta_data = parse_json_field(order['meta_data'])
+            custom_fields = extract_custom_billing_fields(meta_data)
 
-        dpd_address = ''
-        if custom_fields.get('dpd_street') or custom_fields.get('dpd_city'):
-             parts = [
-                f"{custom_fields.get('dpd_street', '')} {custom_fields.get('dpd_house', '')}".strip(),
-                custom_fields.get('dpd_zip', ''),
-                custom_fields.get('dpd_city', '')
-             ]
-             dpd_address = ', '.join(filter(None, parts))
-        od['dpd_address'] = dpd_address
+            dpd_address = ''
+            if custom_fields.get('dpd_street') or custom_fields.get('dpd_city'):
+                 parts = [
+                    f"{custom_fields.get('dpd_street', '')} {custom_fields.get('dpd_house', '')}".strip(),
+                    custom_fields.get('dpd_zip', ''),
+                    custom_fields.get('dpd_city', '')
+                 ]
+                 dpd_address = ', '.join(filter(None, parts))
+            od['dpd_address'] = dpd_address
 
-        # Surface prior-freeloader risk for this order's customer.
-        od['customer_risk'] = _assess_customer_risk(billing, shipping, risk_idx, current_order_id=order['id'])
+            # Surface prior-freeloader risk for this order's customer.
+            od['customer_risk'] = _assess_customer_risk(billing, shipping, risk_idx, current_order_id=order['id'])
+        else:
+            _mask_order_customer_dict(od)
 
         processed_orders.append(od)
 
@@ -2871,7 +2926,7 @@ def orders():
 
     # 为当前页订单计算统一的客户等级属性（综合单邮箱统计、跨手机/地址风险索引与手机黑名单）
     import customer_tier_service as _cts
-    customer_emails = list({o['customer_email'] for o in processed_orders if o.get('customer_email')})
+    customer_emails = list({o['customer_email'] for o in processed_orders if not o.get('customer_hidden') and o.get('customer_email')})
     customer_attributes = {}
     blocked_phones = set()
     try:
@@ -3811,6 +3866,7 @@ def cancelled_analysis():
     
     # Get user's allowed sources for permission filtering
     allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
     
     # Get filters
     source_filter = request.args.get('source', '')
@@ -4109,11 +4165,15 @@ def cancelled_analysis():
         else:
             source_stats[source]['failed'] += 1
         
-        # Customer type classification
+        # Customer type classification (汇总统计保留全站，明细按客户隐私范围脱敏)
         billing = parse_json_field(order['billing'])
         email = billing.get('email', '') if billing else ''
-        od['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip() if billing else ''
-        od['customer_email'] = email
+        if _can_view_customer_source(source, customer_sources):
+            od['customer_hidden'] = False
+            od['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip() if billing else ''
+            od['customer_email'] = email
+        else:
+            _mask_order_customer_dict(od)
         
         if email:
             order_count = customer_order_counts.get(email, 0)
@@ -4264,6 +4324,7 @@ def cancelled_analysis():
     conn = get_db_connection()
     # Get user's allowed sources for permission filtering
     allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
     
     # Get filters
     source_filter = request.args.get('source', '')
@@ -4545,11 +4606,15 @@ def cancelled_analysis():
         else:
             source_stats[source]['failed'] += 1
         
-        # Customer type classification
+        # Customer type classification (汇总统计保留全站，明细按客户隐私范围脱敏)
         billing = parse_json_field(order['billing'])
         email = billing.get('email', '') if billing else ''
-        od['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip() if billing else ''
-        od['customer_email'] = email
+        if _can_view_customer_source(source, customer_sources):
+            od['customer_hidden'] = False
+            od['customer_name'] = f"{billing.get('first_name', '')} {billing.get('last_name', '')}".strip() if billing else ''
+            od['customer_email'] = email
+        else:
+            _mask_order_customer_dict(od)
         
         if email:
             order_count = customer_order_counts.get(email, 0)
@@ -4700,7 +4765,7 @@ def customers():
     conn = get_db_connection()
 
     # Get user's allowed sources for permission filtering
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
 
     # Get source filter
     source_filter = request.args.get('source', '')
@@ -5161,7 +5226,8 @@ def customers():
         'date_to': date_to,
     }
     period_active = bool(date_from or date_to)
-    return render_template('customers.html', customers=[], stats=stats, sources=all_sources,
+    return render_template('customers.html',
+                         customer_scope_restricted=(allowed_sources is not None), customers=[], stats=stats, sources=all_sources,
                            source_filter=source_filter, manager_filter=manager_filter, all_managers=all_managers,
                            site_managers=site_managers, all_countries=all_countries,
                            current_filters=current_filters, period_active=period_active,
@@ -5176,7 +5242,7 @@ def loss_customers_list():
     Scoped to the user's allowed sources. These are the customers the high-risk
     badge flags on re-order in 待发货/已发货."""
     conn = get_db_connection()
-    allowed = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed = get_user_customer_info_sources(current_user, conn=conn)
     where = "WHERE COALESCE(is_problem_return, 0) = 1"
     params = []
     if allowed is not None:
@@ -5300,12 +5366,10 @@ def get_order_details(order_id):
         conn.close()
         return jsonify({'error': 'Order not found'}), 404
 
-    allowed_sources = get_user_allowed_sources(
-        current_user.id, current_user.is_admin(), current_user.is_viewer()
-    )
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None and order['source'] not in allowed_sources:
         conn.close()
-        return jsonify({'error': '无权查看该站点订单', 'site_forbidden': True}), 403
+        return jsonify({'error': '无权查看非本人负责站点的订单客户信息', 'site_forbidden': True}), 403
     
     order_dict = dict(order)
     
@@ -5326,26 +5390,28 @@ def get_order_details(order_id):
     order_dict['coupon_lines'] = parse_json_field(order['coupon_lines'])
     order_dict['refunds'] = parse_json_field(order['refunds'])
     
-    # Calculate customer total spending
+    # Calculate customer total spending (仅统计当前用户有权限查看客户信息的站点范围)
     if order_dict['billing'] and order_dict['billing'].get('email'):
         email = order_dict['billing']['email']
+        cs_clause, cs_params = _customer_scope_sql(allowed_sources, column='source')
+        cs_and = f' AND ({cs_clause})' if cs_clause else ''
         # 统计已完成订单（历史消费）
         customer_stats = conn.execute(f'''
             SELECT COUNT(*) as count, SUM(total) as total
             FROM orders
-            WHERE json_extract(billing, '$.email') = ? AND {_success_status_cond()}
-        ''', (email,)).fetchone()
+            WHERE json_extract(billing, '$.email') = ? AND {_success_status_cond()}{cs_and}
+        ''', [email] + cs_params).fetchone()
         
         # 按状态分类统计所有订单 — 未送达视为独立分桶（覆盖底层 status）
-        status_stats = conn.execute('''
+        status_stats = conn.execute(f'''
             SELECT
                 CASE WHEN COALESCE(is_undelivered, 0) = 1 THEN 'undelivered' ELSE status END AS status,
                 COUNT(*) as count,
                 SUM(total) as total
             FROM orders
-            WHERE json_extract(billing, '$.email') = ?
+            WHERE json_extract(billing, '$.email') = ?{cs_and}
             GROUP BY CASE WHEN COALESCE(is_undelivered, 0) = 1 THEN 'undelivered' ELSE status END
-        ''', (email,)).fetchall()
+        ''', [email] + cs_params).fetchall()
         
         status_breakdown = {}
         for row in status_stats:
@@ -5594,7 +5660,7 @@ def get_customer_details(email):
     # address), scoped to the sites this user may see, so the detail view
     # aggregates the same merged identity the customer list shows. Callers pass
     # just one email; we expand it to every email in the identity here.
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     scope_conditions = ["status NOT IN ('checkout-draft', 'trash')"]
     scope_params = []
     if allowed_sources is not None:
@@ -5631,15 +5697,15 @@ def get_customer_details(email):
         '''
         orders = conn.execute(order_sql, identity_emails + scope_params).fetchall()
     else:
-        orders = conn.execute('''
+        orders = conn.execute(f'''
             SELECT id, number, status, total, currency, shipping_total, date_created, source, line_items, billing,
                    payment_method, is_undelivered, shipping_loss_amount,
                    is_problem_return, problem_return_type, product_loss_amount, problem_return_note,
                    delivery_confirmed, undelivered_note, carrier_status
             FROM orders
-            WHERE json_extract(billing, '$.email') = ? AND status NOT IN ('checkout-draft', 'trash')
+            WHERE json_extract(billing, '$.email') = ? AND {' AND '.join(scope_conditions)}
             ORDER BY date_created DESC
-        ''', (email,)).fetchall()
+        ''', [email] + scope_params).fetchall()
 
     # On-hold is "shipped" only for sites flagged so (PL by default).
     on_hold_shipped_sources = {
@@ -5651,6 +5717,8 @@ def get_customer_details(email):
     conn.close()
 
     if not orders:
+        if allowed_sources is not None:
+            return jsonify({'error': '无权查看非本人负责站点的客户信息', 'site_forbidden': True}), 403
         return jsonify({'error': 'Customer not found'}), 404
 
     # Process orders
@@ -5924,6 +5992,15 @@ def update_customer_quality():
         
     conn = get_db_connection()
     try:
+        customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+        if customer_sources is not None:
+            cs_clause, cs_params = _customer_scope_sql(customer_sources, column='source')
+            own_hit = conn.execute(
+                f"SELECT 1 FROM orders WHERE LOWER(TRIM(json_extract(billing, '$.email'))) = LOWER(TRIM(?)) AND ({cs_clause}) LIMIT 1",
+                [email] + cs_params,
+            ).fetchone()
+            if not own_hit:
+                return jsonify({'success': False, 'error': '无权修改非本人负责站点的客户等级', 'site_forbidden': True}), 403
         conn.execute('''
             INSERT INTO customer_settings (email, quality_tier, updated_at) 
             VALUES (?, ?, CURRENT_TIMESTAMP)
@@ -5961,6 +6038,22 @@ def block_customer():
 
     conn = get_db_connection()
     try:
+        customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+        if customer_sources is not None:
+            cs_clause, cs_params = _customer_scope_sql(customer_sources, column='source')
+            own_hit = None
+            if email:
+                own_hit = conn.execute(
+                    f"SELECT 1 FROM orders WHERE LOWER(TRIM(json_extract(billing, '$.email'))) = LOWER(TRIM(?)) AND ({cs_clause}) LIMIT 1",
+                    [email] + cs_params,
+                ).fetchone()
+            if not own_hit and norm:
+                own_hit = conn.execute(
+                    f"SELECT 1 FROM orders WHERE (billing LIKE ? OR shipping LIKE ?) AND ({cs_clause}) LIMIT 1",
+                    [f'%{norm[-7:]}%', f'%{norm[-7:]}%'] + cs_params,
+                ).fetchone()
+            if not own_hit:
+                return jsonify({'success': False, 'error': '仅允许拉黑本人负责站点下过单的客户', 'site_forbidden': True}), 403
         conn.execute('''
             INSERT INTO blocked_customers
                 (phone, raw_phone, name, email, reason, auto_cancel, created_by, created_at)
@@ -10188,9 +10281,13 @@ def get_site_email_logs(site_id):
     if not site:
         conn.close()
         return jsonify({'success': False, 'error': '站点不存在'}), 404
-    
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+    if not _can_view_customer_source(site['url'], customer_sources):
+        conn.close()
+        return jsonify({'success': False, 'error': '无权查看非本人负责站点的客户邮件记录', 'site_forbidden': True}), 403
+
     conn.close()
-    
+
     page = request.args.get('page', 1, type=int)
     per_page = request.args.get('per_page', 20, type=int)
     
@@ -17395,7 +17492,7 @@ def shipping():
     managers = get_all_managers()
     
     # Get sites for filter
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is None:
         sites = conn.execute('SELECT id, url, manager, country FROM sites').fetchall()
     elif not allowed_sources:
@@ -17518,7 +17615,7 @@ def au_orders_sheet():
             '<p>「澳洲发货表」仅限拥有澳洲站点权限的账号查看。</p></div>'), 403
     conn = get_db_connection()
     au_sites = [r['url'] for r in conn.execute("SELECT url FROM sites WHERE country='AU'").fetchall()]
-    allowed = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed = get_user_customer_info_sources(current_user)
     if allowed is not None:
         au_sites = [u for u in au_sites if u in allowed]
     if not au_sites:
@@ -17986,7 +18083,7 @@ def get_pending_orders():
     params = []
     
     # Apply source filter
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is not None:
         if not allowed_sources:
             # User has restricted access but valid sources list is empty -> no access
@@ -18422,7 +18519,7 @@ def get_pending_outcome_orders():
           )
         """
 
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is not None:
         if not allowed_sources:
             query += ' AND 1=0'
@@ -18524,9 +18621,7 @@ def batch_confirm_returned_orders():
     """
     import auto_confirm as outcome_auto_confirm
 
-    visible_sources = get_user_allowed_sources(
-        current_user.id, current_user.is_admin(), current_user.is_viewer()
-    )
+    visible_sources = get_user_customer_info_sources(current_user)
     editable_sources = get_user_editable_sources(current_user)
     if visible_sources is None:
         batch_sources = editable_sources
@@ -18598,7 +18693,7 @@ def pending_outcome_ids_before():
              "COALESCE(delivery_confirmed, 0) = 0",
              "date_created < ?"]   # 'YYYY-MM-DD' < 'YYYY-MM-DDT..' → excludes the day itself
     params = [date]
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is not None:
         if not allowed_sources:
             conn.close()
@@ -18655,7 +18750,7 @@ def get_shipped_orders():
     conditions = ["o.status IN ('on-hold', 'shipped', 'partial-shipped')"]
     params = []
 
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is not None:
         if allowed_sources:
             placeholders = ','.join(['?' for _ in allowed_sources])
@@ -18856,7 +18951,7 @@ def find_orders_by_tracking():
     like_term = f'%{q}%'
     params = [like_term] * 5
 
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is not None:
         if not allowed_sources:
             conn.close()
@@ -20513,7 +20608,7 @@ def get_carriers():
     history yet.
     """
     conn = get_db_connection()
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
 
     if allowed_sources is None:
         # No restrictions
@@ -20721,7 +20816,7 @@ def get_carriers_for_site():
 
     # Block probing of sites this user isn't authorized for — otherwise a
     # restricted user could pass any site URL here and learn its carriers.
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     conn = get_db_connection()
     source = _resolve_site_source(conn, requested_source, allowed_sources)
     if not source:
@@ -20785,6 +20880,10 @@ def get_order_emails(order_id):
     if not order:
         conn.close()
         return jsonify({'success': False, 'error': '订单不存在'}), 404
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+    if not _can_view_customer_source(order['source'], customer_sources):
+        conn.close()
+        return jsonify({'success': False, 'error': '无权查看非本人负责站点的订单邮件', 'site_forbidden': True}), 403
     site = conn.execute('SELECT * FROM sites WHERE url = ?', (order['source'],)).fetchone()
     conn.close()
     if site and is_site_archived(site):
@@ -20850,13 +20949,17 @@ def get_customer_emails():
         return jsonify({'success': False, 'error': 'missing email'}), 400
 
     conn = get_db_connection()
-    rows = conn.execute("""
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+    cs_clause, cs_params = _customer_scope_sql(customer_sources, column='s.url')
+    cs_and = f" AND ({cs_clause})" if cs_clause else ""
+    rows = conn.execute(f"""
         SELECT DISTINCT s.id AS site_id, s.url AS site_url, s.consumer_key, s.consumer_secret
         FROM orders o
         JOIN sites s ON s.url = o.source
         WHERE json_extract(o.billing, '$.email') = ?
           AND COALESCE(s.consumer_key, '') != '' AND COALESCE(s.consumer_secret, '') != ''
-    """, (email,)).fetchall()
+          {cs_and}
+    """, [email] + cs_params).fetchall()
     conn.close()
     sites = [dict(r) for r in rows]
 
@@ -20923,12 +21026,14 @@ def get_site_email_detail(site_id, log_id):
 
     conn = get_db_connection()
     site = conn.execute('SELECT * FROM sites WHERE id = ?', (site_id,)).fetchone()
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
     conn.close()
-    if site and is_site_archived(site):
-        conn.close()
-        return jsonify({'success': False, 'error': '站点连接已移除，请重新添加后操作', 'code': 'SITE_ARCHIVED'}), 409
     if not site:
         return jsonify({'success': False, 'error': '站点不存在'}), 404
+    if not _can_view_customer_source(site['url'], customer_sources):
+        return jsonify({'success': False, 'error': '无权查看非本人负责站点的客户邮件详情', 'site_forbidden': True}), 403
+    if is_site_archived(site):
+        return jsonify({'success': False, 'error': '站点连接已移除，请重新添加后操作', 'code': 'SITE_ARCHIVED'}), 409
 
     url = f"{site['url']}/wp-json/woo-tracking/v1/email-logs/{log_id}/detail"
     try:
@@ -20965,6 +21070,10 @@ def get_order_email_detail(order_id, log_id):
     if not order:
         conn.close()
         return jsonify({'success': False, 'error': '订单不存在'}), 404
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+    if not _can_view_customer_source(order['source'], customer_sources):
+        conn.close()
+        return jsonify({'success': False, 'error': '无权查看非本人负责站点的订单邮件详情', 'site_forbidden': True}), 403
     site = conn.execute('SELECT * FROM sites WHERE url = ?', (order['source'],)).fetchone()
     conn.close()
     if site and is_site_archived(site):
@@ -20999,6 +21108,14 @@ def get_order_email_detail(order_id, log_id):
 def get_order_notes(order_id):
     """Get all notes for an order from local database"""
     conn = get_db_connection()
+    order_row = conn.execute('SELECT source FROM orders WHERE id = ?', (order_id,)).fetchone()
+    if not order_row:
+        conn.close()
+        return jsonify({'error': '订单不存在'}), 404
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+    if not _can_view_customer_source(order_row['source'], customer_sources):
+        conn.close()
+        return jsonify({'error': '无权查看非本人负责站点的订单备注', 'site_forbidden': True}), 403
     notes = conn.execute('''
         SELECT id, note, date_created, customer_note, author, added_by_user
         FROM order_notes
@@ -21006,7 +21123,7 @@ def get_order_notes(order_id):
         ORDER BY date_created DESC
     ''', (order_id,)).fetchall()
     conn.close()
-    
+
     return jsonify([dict(n) for n in notes])
 
 
@@ -22116,7 +22233,12 @@ def print_shipping_label(order_id):
     if not order:
         conn.close()
         return jsonify({'error': '订单不存在'}), 404
-    
+
+    customer_sources = get_user_customer_info_sources(current_user, conn=conn)
+    if not _can_view_customer_source(order['source'], customer_sources):
+        conn.close()
+        return jsonify({'error': '无权打印非本人负责站点的面单', 'site_forbidden': True}), 403
+
     # Get site manager
     site = conn.execute('SELECT manager FROM sites WHERE url = ?', (order['source'],)).fetchone()
     conn.close()
@@ -22160,7 +22282,9 @@ def print_shipping_list():
     from datetime import datetime, timedelta
     
     # Call the existing pending orders function
+    _scoped_customer_sources = get_user_customer_info_sources(current_user)
     with app.test_request_context('/api/shipping/pending'):
+        g._override_customer_sources = _scoped_customer_sources
         response = get_pending_orders()
         all_orders = response.get_json()
     
@@ -22212,7 +22336,9 @@ def print_pending_list():
     original_args = dict(request.args)
     
     # Clear filters to get all pending orders
+    _scoped_customer_sources = get_user_customer_info_sources(current_user)
     with app.test_request_context('/api/shipping/pending'):
+        g._override_customer_sources = _scoped_customer_sources
         # Call the existing pending orders function
         response = get_pending_orders()
         orders_data = response.get_json()
@@ -22254,7 +22380,9 @@ def export_shipping_list():
     from flask import make_response
     from datetime import datetime, timedelta
     
+    _scoped_customer_sources = get_user_customer_info_sources(current_user)
     with app.test_request_context('/api/shipping/pending'):
+        g._override_customer_sources = _scoped_customer_sources
         response = get_pending_orders()
         all_orders = response.get_json()
     
@@ -22335,9 +22463,7 @@ def _australia_shipping_export_rows(status_kind='shipped'):
     ]
     params = []
 
-    allowed_sources = get_user_allowed_sources(
-        current_user.id, current_user.is_admin(), current_user.is_viewer()
-    )
+    allowed_sources = get_user_customer_info_sources(current_user)
     if allowed_sources is not None:
         if not allowed_sources:
             conn.close()
@@ -22806,7 +22932,9 @@ def export_pending_list():
     from flask import make_response
     from datetime import datetime
     
+    _scoped_customer_sources = get_user_customer_info_sources(current_user)
     with app.test_request_context('/api/shipping/pending'):
+        g._override_customer_sources = _scoped_customer_sources
         response = get_pending_orders()
         orders_data = response.get_json()
         
@@ -23095,7 +23223,7 @@ def export_orders():
     conn = get_db_connection()
     
     # Get user's allowed sources
-    allowed_sources = get_user_allowed_sources(current_user.id, current_user.is_admin(), current_user.is_viewer())
+    allowed_sources = get_user_customer_info_sources(current_user)
     
     # Build query
     query = 'SELECT o.*, s.manager FROM orders o LEFT JOIN sites s ON o.source = s.url'

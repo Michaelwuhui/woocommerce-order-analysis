@@ -9,6 +9,11 @@
         <div>
             <h1 class="h2 text-white">客户分析</h1>
             <p class="text-white-50 mb-0">深入了解您的客户群体，发现高价值客户并采取行动。
+                {% if customer_scope_restricted %}
+                <span class="badge ms-2" style="background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.45);">
+                    <i class="bi bi-shield-lock me-1"></i>隐私保护：当前仅展示您负责站点的客户信息
+                </span>
+                {% endif %}
                 {% if period_active %}
                 <span class="badge ms-2" style="background:rgba(96,165,250,0.18);color:#60a5fa;border:1px solid rgba(96,165,250,0.5);">
                     <i class="bi bi-calendar-range me-1"></i>当前为「期间口径」：所有数字仅统计 {{ current_filters.date_from or '起始' }} ~ {{ current_filters.date_to or '至今' }} 的订单

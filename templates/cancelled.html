@@ -332,10 +332,14 @@
                         {% for order in orders %}
                         <tr>
                             <td>
+                                {% if order.customer_hidden %}
+                                <span class="text-white-50" title="非本人负责站点，无法查看订单详情">#{{ order.number }}</span>
+                                {% else %}
                                 <a href="javascript:void(0)" onclick="showOrderDetail('{{ order.id }}')"
                                     class="text-info text-decoration-none">
                                     #{{ order.number }}
                                 </a>
+                                {% endif %}
                             </td>
                             <td>
                                 {% if order.is_problem_return %}
@@ -378,11 +382,15 @@
                                 </span>
                             </td>
                             <td>
+                                {% if order.customer_hidden %}
+                                <span class="text-muted small"><i class="bi bi-lock-fill me-1"></i>非本人站点已隐藏</span>
+                                {% else %}
                                 <a href="javascript:void(0)" onclick="showCustomerDetail('{{ order.customer_email }}')"
                                     class="text-info text-decoration-none text-truncate d-inline-block"
                                     style="max-width: 120px;" title="{{ order.customer_name }}">
                                     {{ order.customer_name or '-' }}
                                 </a>
+                                {% endif %}
                             </td>
                             <td>
                                 {% if order.customer_type == '新客' %}

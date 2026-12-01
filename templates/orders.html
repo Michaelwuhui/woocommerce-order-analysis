@@ -336,8 +336,8 @@
                     <tbody>
                         {% for order in orders %}
                         <tr>
-                            <td><a href="javascript:void(0)" onclick="showOrderDetail('{{ order.id }}')"
-                                    class="text-info text-decoration-none"><strong>#{{ order.number }}</strong></a></td>
+                            <td>{% if order.customer_hidden %}<span class="text-white-50" title="非本人负责站点，无法查看订单详情"><strong>#{{ order.number }}</strong></span>{% else %}<a href="javascript:void(0)" onclick="showOrderDetail('{{ order.id }}')"
+                                    class="text-info text-decoration-none"><strong>#{{ order.number }}</strong></a>{% endif %}</td>
                             <td>{{ order.date_created|format_date }}</td>
                             <td>{% set mgr = site_managers.get(order.source, '') %}{% if mgr %}<span class="badge me-1"
                                     style="background:rgba(23,162,184,0.3);color:#17a2b8;">{{ mgr }}</span>{% endif
@@ -368,6 +368,9 @@
                                 {% endif %}
                             </td>
                             <td class="customer-cell">
+                                {% if order.customer_hidden %}
+                                <span class="text-muted small"><i class="bi bi-lock-fill me-1"></i>非本人站点已隐藏</span>
+                                {% else %}
                                 {% set attrs = order.customer_attrs if order.customer_attrs is defined and order.customer_attrs else (customer_attributes[order.customer_email] if customer_attributes and order.customer_email in customer_attributes else None) %}
                                 {% if attrs %}
                                 <div class="customer-badges">
@@ -423,6 +426,7 @@
                                     title="{{ order.dpd_address }}">
                                     <i class="bi bi-truck me-1"></i>{{ order.dpd_address }}
                                 </div>
+                                {% endif %}
                                 {% endif %}
                             </td>
                             <td class="product-cell">
