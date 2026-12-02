@@ -1627,6 +1627,19 @@
                             <option value="OTHER">其他</option>
                         </select>
                     </div>
+                    <div class="mb-3 p-3 rounded" style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.12);">
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="addSiteCodOnHoldIsShipped">
+                            <label class="form-check-label text-white" for="addSiteCodOnHoldIsShipped">
+                                <strong>on-hold 视为「已发货」</strong>
+                            </label>
+                        </div>
+                        <div class="text-white-50 small mt-2" style="line-height:1.5;">
+                            波兰 / 捷克 / 匈牙利 COD 习惯：发货后单子置 on-hold，等司机收钱才完结。勾选 → on-hold 计入<strong>成功销售/收入</strong>。<br>
+                            澳大利亚等没有 COD 的站请<strong>不要勾选</strong>，否则未付款的 on-hold 单会被算进收入。<br>
+                            <span class="text-info">默认规则：选择 PL / CZ / HU 自动勾选，AU 及其他国家不勾选。</span>
+                        </div>
+                    </div>
                     <div class="mb-3">
                         <label class="form-label text-white-50">Umami Website ID</label>
                         <input type="text" class="form-control bg-dark text-white border-secondary border-opacity-25 font-monospace"
@@ -1705,18 +1718,18 @@
                             <option value="OTHER">其他</option>
                         </select>
                     </div>
-                    <div class="mb-3 p-3 rounded" style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.08);">
+                    <div class="mb-3 p-3 rounded" style="background:rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.12);">
                         <div class="form-check">
                             <input class="form-check-input" type="checkbox" id="editSiteCodOnHoldIsShipped">
-                            <label class="form-check-label text-white-50" for="editSiteCodOnHoldIsShipped">
+                            <label class="form-check-label text-white" for="editSiteCodOnHoldIsShipped">
                                 <strong>on-hold 视为「已发货」</strong>
                             </label>
                         </div>
-                        <div class="text-muted small mt-2" style="line-height:1.5;">
-                            波兰 COD 习惯：发货后单子置 on-hold，等司机收钱才完结。
+                        <div class="text-white-50 small mt-2" style="line-height:1.5;">
+                            波兰 / 捷克 / 匈牙利 COD 习惯：发货后单子置 on-hold，等司机收钱才完结。
                             勾选 → on-hold 计入<strong>成功销售/收入</strong>。<br>
                             澳大利亚等没有 COD 的站请<strong>不要勾选</strong>，否则未付款的 on-hold 单会被算进收入。<br>
-                            <span class="text-info">默认：PL=勾选，其它国家=不勾选。</span>
+                            <span class="text-info">默认规则：PL / CZ / HU 自动勾选，AU 及其他国家不勾选。</span>
                         </div>
                     </div>
                     <div class="mb-3">
@@ -2710,6 +2723,7 @@
                         if (res.manager && mgrEl && (!mgrEl.value.trim() || showFeedback)) mgrEl.value = res.manager;
                         if (res.country_code && res.country_code !== 'OTHER' && countryEl && (!countryEl.value || showFeedback)) {
                             countryEl.value = res.country_code;
+                            syncAddSiteOnHoldDefaultByCountry(false);
                         }
                         if (hintEl) {
                             hintEl.innerHTML = `<span class="text-success"><i class="bi bi-check-circle me-1"></i>已在 Umami 匹配到站点：ID <code>${res.website_id.slice(0, 8)}…</code> · 地区 ${res.region || '其他'} · 负责人 ${res.manager || '未设置'}</span>`;
@@ -2724,6 +2738,36 @@
                     }
                 });
         }
+        const ON_HOLD_SHIPPED_DEFAULT_COUNTRIES = new Set(['PL', 'CZ', 'HU']);
+        let addSiteOnHoldUserTouched = false;
+
+        function syncAddSiteOnHoldDefaultByCountry(forceReset = false) {
+            const countryEl = document.getElementById('addSiteCountry');
+            const chkEl = document.getElementById('addSiteCodOnHoldIsShipped');
+            if (!chkEl) return;
+            if (forceReset) {
+                addSiteOnHoldUserTouched = false;
+            }
+            if (addSiteOnHoldUserTouched) return;
+            const code = String(countryEl?.value || '').trim().toUpperCase();
+            chkEl.checked = ON_HOLD_SHIPPED_DEFAULT_COUNTRIES.has(code);
+        }
+
+        const addSiteCountryEl = document.getElementById('addSiteCountry');
+        if (addSiteCountryEl) {
+            addSiteCountryEl.addEventListener('change', () => syncAddSiteOnHoldDefaultByCountry(false));
+        }
+        const addSiteOnHoldEl = document.getElementById('addSiteCodOnHoldIsShipped');
+        if (addSiteOnHoldEl) {
+            addSiteOnHoldEl.addEventListener('change', () => {
+                addSiteOnHoldUserTouched = true;
+            });
+        }
+        const addSiteModalEl = document.getElementById('addSiteModal');
+        if (addSiteModalEl) {
+            addSiteModalEl.addEventListener('show.bs.modal', () => syncAddSiteOnHoldDefaultByCountry(true));
+        }
+
         const addSiteUrlEl = document.getElementById('addSiteUrl');
         if (addSiteUrlEl) {
             addSiteUrlEl.addEventListener('blur', () => lookupUmamiForAddModal(false));
@@ -2808,6 +2852,10 @@
                 const formData = new FormData(form);
                 const data = Object.fromEntries(formData.entries());
                 data.sync_to_umami = Boolean(document.getElementById('addSiteSyncUmami')?.checked);
+                const addOnHoldEl = document.getElementById('addSiteCodOnHoldIsShipped');
+                if (addOnHoldEl && (addSiteOnHoldUserTouched || (data.country || '').trim())) {
+                    data.cod_on_hold_is_shipped = addOnHoldEl.checked ? 1 : 0;
+                }
 
                 const orig = saveBtn.innerHTML;
                 saveBtn.disabled = true;

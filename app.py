@@ -6431,11 +6431,12 @@ def init_sites_table():
     # after their country is set.
     conn.execute("""
         UPDATE sites SET cod_on_hold_is_shipped = 1
-        WHERE cod_on_hold_is_shipped IS NULL AND country = 'PL'
+        WHERE cod_on_hold_is_shipped IS NULL AND UPPER(TRIM(COALESCE(country, ''))) IN ('PL', 'CZ', 'HU')
     """)
     conn.execute("""
         UPDATE sites SET cod_on_hold_is_shipped = 0
-        WHERE cod_on_hold_is_shipped IS NULL AND country IS NOT NULL AND country != 'PL'
+        WHERE cod_on_hold_is_shipped IS NULL AND TRIM(COALESCE(country, '')) != ''
+          AND UPPER(TRIM(country)) NOT IN ('PL', 'CZ', 'HU')
     """)
     conn.commit()
     conn.close()
@@ -9382,12 +9383,14 @@ def _sync_site_umami_after_save(conn, site_id, url, manager, country, umami_webs
             if fill_country == 'OTHER':
                 fill_country = ''
             if wid:
+                inferred_on_hold = _default_cod_on_hold_is_shipped(fill_country) if fill_country else None
                 conn.execute(
                     '''UPDATE sites SET umami_website_id = ?,
                            manager = COALESCE(NULLIF(TRIM(COALESCE(manager, '')), ''), ?),
-                           country = COALESCE(NULLIF(TRIM(COALESCE(country, '')), ''), ?)
+                           country = COALESCE(NULLIF(TRIM(COALESCE(country, '')), ''), ?),
+                           cod_on_hold_is_shipped = COALESCE(cod_on_hold_is_shipped, ?)
                        WHERE id = ?''',
-                    (wid, fill_mgr, fill_country, site_id),
+                    (wid, fill_mgr, fill_country, inferred_on_hold, site_id),
                 )
                 conn.commit()
             return um_res, None
@@ -9396,6 +9399,14 @@ def _sync_site_umami_after_save(conn, site_id, url, manager, country, umami_webs
     except Exception as exc:
         app.logger.warning('Umami 跨服同步暂未完成(不影响站点保存): site_id=%s err=%s', site_id, exc)
         return None, str(exc)
+
+
+DEFAULT_ON_HOLD_SHIPPED_COUNTRIES = frozenset({'PL', 'CZ', 'HU'})
+
+
+def _default_cod_on_hold_is_shipped(country):
+    """波兰(PL)、捷克(CZ)、匈牙利(HU)默认将 on-hold 视为已发货，澳大利亚(AU)及其他国家默认不勾选。"""
+    return 1 if str(country or '').strip().upper() in DEFAULT_ON_HOLD_SHIPPED_COUNTRIES else 0
 
 
 @app.route('/api/sites', methods=['POST'])
@@ -9416,6 +9427,11 @@ def add_site():
     sync_to_umami = data.get('sync_to_umami') in (True, 'true', 1, '1', 'on')
     raw_pm = data.get('product_master_id')
     product_master_id = int(raw_pm) if raw_pm not in (None, '', 0, '0') else None
+    cod_on_hold_raw = data.get('cod_on_hold_is_shipped', None)
+    if cod_on_hold_raw in (None, ''):
+        cod_on_hold_val = _default_cod_on_hold_is_shipped(country) if country else None
+    else:
+        cod_on_hold_val = 1 if cod_on_hold_raw in (1, '1', True, 'true', 'on') else 0
 
     if not all([url, ck, cs]):
         return jsonify({'error': 'Missing required fields'}), 400
@@ -9437,10 +9453,15 @@ def add_site():
             final_mask = mask_id or (existing['mask_id'] or '')
             final_umami = umami_website_id or (existing['umami_website_id'] or '')
             final_country = country or (existing['country'] or '')
+            final_on_hold = cod_on_hold_val if cod_on_hold_val is not None else (
+                existing['cod_on_hold_is_shipped'] if existing['cod_on_hold_is_shipped'] is not None
+                else (_default_cod_on_hold_is_shipped(final_country) if final_country else None)
+            )
             conn.execute('''UPDATE sites SET consumer_key = ?, consumer_secret = ?,
                 manager = ?, mask_id = ?, umami_website_id = ?, country = ?, product_master_id = ?,
+                cod_on_hold_is_shipped = ?,
                 api_status = 'unknown', last_api_error = NULL
-                WHERE id = ?''', (ck, cs, final_mgr, final_mask, final_umami, final_country, product_master_id, existing['id']))
+                WHERE id = ?''', (ck, cs, final_mgr, final_mask, final_umami, final_country, product_master_id, final_on_hold, existing['id']))
             from order_notification_service import write_site_watermark
             write_site_watermark(conn, existing['id'], url, reason="site_restored", not_before=True)
             conn.commit()
@@ -9450,9 +9471,9 @@ def add_site():
             )
             return jsonify({'success': True, 'id': existing['id'], 'restored': True, 'umami': um_res, 'umami_warning': um_warn})
         conn.execute('''INSERT INTO sites
-            (url, consumer_key, consumer_secret, manager, mask_id, umami_website_id, country, product_master_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                     (url, ck, cs, manager, mask_id, umami_website_id, country, product_master_id))
+            (url, consumer_key, consumer_secret, manager, mask_id, umami_website_id, country, product_master_id, cod_on_hold_is_shipped)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+                     (url, ck, cs, manager, mask_id, umami_website_id, country, product_master_id, cod_on_hold_val))
         new_row = conn.execute('SELECT id FROM sites WHERE url = ?', (url,)).fetchone()
         new_id = new_row['id'] if new_row else None
         from order_notification_service import write_site_watermark
