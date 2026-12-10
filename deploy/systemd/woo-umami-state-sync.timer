@@ -1,10 +1,10 @@
 [Unit]
-Description=Periodic sync from HK order system to CZ1 Umami every 30 minutes
+Description=Periodic sync from HK order system to CZ1 Umami every 5 minutes
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=30min
-AccuracySec=1min
+OnUnitActiveSec=5min
+AccuracySec=15s
 Unit=woo-umami-state-sync.service
 
 [Install]

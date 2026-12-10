@@ -5,12 +5,16 @@ import os
 import pathlib
 import re
 import ssl
+from zoneinfo import ZoneInfo
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.poolmanager import PoolManager
 
 ENV_PATH = pathlib.Path('/etc/woo-analysis/umami-sync.env')
+
+TIMEZONES = ('Asia/Shanghai', 'Europe/Prague', 'Australia/Sydney', 'UTC')
+TZ_OBJS = {name: ZoneInfo(name) for name in TIMEZONES}
 
 COUNTRY_TO_REGION = {
     'PL': '波兰',
@@ -26,6 +30,9 @@ REGION_TO_COUNTRY = {
     '其他': 'OTHER',
 }
 UUID_RE = re.compile(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$', re.I)
+ISO_TS_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})')
+EXCLUDED_VALID_STATUSES = {'failed', 'cancelled', 'checkout-draft', 'trash', 'cheat', 'refunded'}
+CANCELLED_STATUSES = {'failed', 'cancelled', 'refunded'}
 
 
 def _load_env():
@@ -141,28 +148,153 @@ def provision_site(url_or_domain: str, manager: str = '', country: str = '',
     return _request('POST', '/api/overview/internal/site-provision', json_body=payload, timeout=55)
 
 
-def collect_hk_sites_payload(conn) -> tuple:
+def _is_truthy(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value).strip().lower() in ('1', 'true', 't', 'yes')
+
+
+def _is_valid_order(status: str, payment_method: str, is_undelivered: bool,
+                    is_problem_return: bool, on_hold_is_shipped: bool) -> bool:
+    """与 app.py._revenue_status_cond 完全一致的有效单口径。"""
+    st = (status or '').strip().lower()
+    pm = (payment_method or '').strip().lower() or 'cod'
+    if st in EXCLUDED_VALID_STATUSES:
+        return False
+    if st == 'pending' and pm != 'cod':
+        return False
+    if st == 'on-hold' and pm == 'bacs':
+        return False
+    if st == 'on-hold' and not on_hold_is_shipped:
+        return False
+    if is_undelivered or is_problem_return:
+        return False
+    return True
+
+
+def _utc_dates_for_ts(ts_str: str, cache: dict) -> dict | None:
+    if not ts_str:
+        return None
+    key = ts_str[:16]
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    m = ISO_TS_RE.match(ts_str)
+    if not m:
+        return None
+    try:
+        utc_dt = dt.datetime(
+            int(m.group(1)), int(m.group(2)), int(m.group(3)),
+            int(m.group(4)), int(m.group(5)), tzinfo=dt.timezone.utc,
+        )
+    except ValueError:
+        return None
+    dates = {tz_name: utc_dt.astimezone(tz_obj).strftime('%Y-%m-%d') for tz_name, tz_obj in TZ_OBJS.items()}
+    cache[key] = dates
+    return dates
+
+
+def collect_hk_order_daily(conn, sites_rows=None) -> tuple:
+    """按 4 个时区 × 域名 × 日期 聚合订单统计，同时返回各站累计有效单与总单数。
+
+    返回:
+      (daily_by_tz, total_by_dom, valid_by_dom)
+      其中 daily_by_tz[tz][domain][YYYY-MM-DD] = [valid, total, cancelled, undelivered]
+    """
+    if sites_rows is None:
+        sites_rows = conn.execute('''
+            SELECT url, COALESCE(cod_on_hold_is_shipped, 0) AS cod_on_hold_is_shipped
+            FROM sites
+        ''').fetchall()
+    on_hold_urls = set()
+    on_hold_doms = set()
+    for row in sites_rows:
+        if _is_truthy(row['cod_on_hold_is_shipped']):
+            u = (row['url'] or '').strip()
+            if u:
+                on_hold_urls.add(u)
+            d = normalize_domain(u)
+            if d:
+                on_hold_doms.add(d)
+
+    order_rows = conn.execute('''
+        SELECT source,
+               date_created_gmt,
+               date_created,
+               status,
+               payment_method,
+               is_undelivered,
+               is_problem_return
+        FROM orders
+        WHERE source IS NOT NULL AND source != ''
+          AND status NOT IN ('checkout-draft', 'trash')
+    ''').fetchall()
+
+    daily_by_tz = {tz: {} for tz in TIMEZONES}
+    total_by_dom = {}
+    valid_by_dom = {}
+    ts_cache = {}
+
+    for row in order_rows:
+        src = (row['source'] or '').strip()
+        dom = normalize_domain(src)
+        if not dom:
+            continue
+        st = (row['status'] or '').strip().lower()
+        pm = (row['payment_method'] or '').strip().lower()
+        undel = _is_truthy(row['is_undelivered'])
+        prob = _is_truthy(row['is_problem_return'])
+        on_hold_ok = (src in on_hold_urls) or (dom in on_hold_doms)
+        valid = _is_valid_order(st, pm, undel, prob, on_hold_ok)
+        cancelled = st in CANCELLED_STATUSES
+        returned = undel or prob
+
+        total_by_dom[dom] = total_by_dom.get(dom, 0) + 1
+        if valid:
+            valid_by_dom[dom] = valid_by_dom.get(dom, 0) + 1
+
+        ts_raw = (row['date_created_gmt'] or row['date_created'] or '').strip()
+        dates = _utc_dates_for_ts(ts_raw, ts_cache)
+        if not dates:
+            continue
+        for tz_name in TIMEZONES:
+            day = dates[tz_name]
+            dom_map = daily_by_tz[tz_name].setdefault(dom, {})
+            bucket = dom_map.get(day)
+            if bucket is None:
+                bucket = [0, 0, 0, 0]
+                dom_map[day] = bucket
+            if valid:
+                bucket[0] += 1
+            bucket[1] += 1
+            if cancelled:
+                bucket[2] += 1
+            if returned:
+                bucket[3] += 1
+
+    return daily_by_tz, total_by_dom, valid_by_dom
+
+
+def collect_hk_sites_payload(conn, include_daily: bool = False) -> tuple:
     """从 woo_analysis 收集所有活跃站点的负责人、国家、Umami ID 及真实出单数。"""
     sites_rows = conn.execute('''
         SELECT id, url, COALESCE(manager, '') AS manager, COALESCE(country, '') AS country,
-               COALESCE(umami_website_id, '') AS umami_website_id
+               COALESCE(umami_website_id, '') AS umami_website_id,
+               COALESCE(cod_on_hold_is_shipped, 0) AS cod_on_hold_is_shipped
         FROM sites
         WHERE COALESCE(api_status, '') != 'archived'
         ORDER BY id
     ''').fetchall()
-    order_rows = conn.execute('''
-        SELECT source, COUNT(*) AS cnt
-        FROM orders
-        WHERE source IS NOT NULL AND source != ''
-          AND status NOT IN ('checkout-draft', 'trash')
-        GROUP BY source
-    ''').fetchall()
 
-    orders_by_dom = {}
-    for row in order_rows:
-        d = normalize_domain(row['source'])
-        if d:
-            orders_by_dom[d] = orders_by_dom.get(d, 0) + int(row['cnt'] or 0)
+    all_sites_for_flags = conn.execute('''
+        SELECT url, COALESCE(cod_on_hold_is_shipped, 0) AS cod_on_hold_is_shipped
+        FROM sites
+    ''').fetchall()
+    daily_by_tz, total_by_dom, valid_by_dom = collect_hk_order_daily(conn, sites_rows=all_sites_for_flags)
 
     payload_sites = []
     managers = set()
@@ -173,7 +305,8 @@ def collect_hk_sites_payload(conn) -> tuple:
         mgr = (row['manager'] or '').strip()
         if mgr:
             managers.add(mgr)
-        cnt = orders_by_dom.get(dom, 0)
+        total_cnt = total_by_dom.get(dom, 0)
+        valid_cnt = valid_by_dom.get(dom, 0)
         payload_sites.append({
             'id': int(row['id']),
             'domain': dom,
@@ -181,29 +314,44 @@ def collect_hk_sites_payload(conn) -> tuple:
             'manager': mgr,
             'country': (row['country'] or '').strip().upper(),
             'umami_website_id': (row['umami_website_id'] or '').strip(),
-            'has_orders': cnt > 0,
-            'order_count': cnt,
+            'has_orders': valid_cnt > 0,
+            'order_count': total_cnt,
+            'valid_order_count': valid_cnt,
         })
+    if include_daily:
+        return payload_sites, sorted(managers), daily_by_tz
     return payload_sites, sorted(managers)
 
 
 def sync_all_sites_state(conn, force_meta: bool = False, only_domain: str = None) -> dict:
-    """将香港站点状态、负责人及出单情况同步到 CZ1，并自动回填缺失的 umami_website_id。"""
-    payload_sites, known_managers = collect_hk_sites_payload(conn)
+    """将香港站点状态、负责人、出单情况及每日订单聚合同步到 CZ1，并自动回填缺失的 umami_website_id。"""
+    include_daily = not bool(only_domain)
+    if include_daily:
+        payload_sites, known_managers, daily_by_tz = collect_hk_sites_payload(conn, include_daily=True)
+    else:
+        payload_sites, known_managers = collect_hk_sites_payload(conn, include_daily=False)
+        daily_by_tz = None
+
     target_sites = payload_sites
     if only_domain:
         nd = normalize_domain(only_domain)
         target_sites = [s for s in payload_sites if s['domain'] == nd]
+
+    body = {
+        'sites': target_sites,
+        'known_managers': known_managers,
+        'force_meta': bool(force_meta),
+        'partial': bool(only_domain),
+    }
+    if daily_by_tz is not None:
+        body['order_daily'] = daily_by_tz
+        body['order_daily_updated_at'] = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+
     res = _request(
         'POST',
         '/api/overview/internal/sync-state',
-        json_body={
-            'sites': target_sites,
-            'known_managers': known_managers,
-            'force_meta': bool(force_meta),
-            'partial': bool(only_domain),
-        },
-        timeout=30,
+        json_body=body,
+        timeout=35,
     )
     matched = res.get('matched') or {}
     backfilled = 0
