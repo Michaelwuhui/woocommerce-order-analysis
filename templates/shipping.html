@@ -57,7 +57,7 @@
                     <select class="form-select form-select-sm bg-dark text-white border-secondary" id="siteFilter">
                         <option value="">全部站点</option>
                         {% for site in sites %}
-                        <option value="{{ site.url }}">{{ site.manager }} - {{ site.url.replace('https://www.',
+                        <option value="{{ site.url }}" data-manager="{{ site.manager or '' }}" data-country="{{ site.country or '' }}">{{ site.manager }} - {{ site.url.replace('https://www.',
                             '').replace('https://', '') }}</option>
                         {% endfor %}
                     </select>
@@ -816,12 +816,64 @@
             flatpickr('#dateFrom', dateConfig);
             flatpickr('#dateTo', dateConfig);
 
+            const siteFilterEl = document.getElementById('siteFilter');
+            const countryFilterEl = document.getElementById('countryFilter');
+            const managerFilterEl = document.getElementById('managerFilter');
+            const hasSiteOptionList = Boolean(siteFilterEl && siteFilterEl.options);
+            const allSiteFilterOptions = (hasSiteOptionList ? Array.from(siteFilterEl.options) : [])
+                .filter(opt => opt.value !== '')
+                .map(opt => ({
+                    value: opt.value,
+                    label: opt.textContent,
+                    manager: (opt.dataset.manager || '').trim(),
+                    country: (opt.dataset.country || '').trim()
+                }));
+
+            function syncSiteFilterOptions() {
+                if (!hasSiteOptionList) return;
+                const selectedCountry = (countryFilterEl.value || '').trim();
+                const selectedManager = (managerFilterEl.value || '').trim();
+                const previousSite = siteFilterEl.value;
+
+                const matched = allSiteFilterOptions.filter(item => {
+                    if (selectedCountry && item.country !== selectedCountry) return false;
+                    if (selectedManager && item.manager !== selectedManager) return false;
+                    return true;
+                });
+
+                const defaultOpt = document.createElement('option');
+                defaultOpt.value = '';
+                defaultOpt.textContent = '全部站点';
+                const nextOptions = [defaultOpt];
+
+                let hasPrevious = false;
+                for (const item of matched) {
+                    const opt = document.createElement('option');
+                    opt.value = item.value;
+                    opt.textContent = item.label;
+                    opt.dataset.manager = item.manager;
+                    opt.dataset.country = item.country;
+                    if (item.value === previousSite) hasPrevious = true;
+                    nextOptions.push(opt);
+                }
+
+                siteFilterEl.replaceChildren(...nextOptions);
+                siteFilterEl.value = hasPrevious ? previousSite : '';
+            }
+
+            syncSiteFilterOptions();
             loadOrders();
 
             // Filter change handlers
-            document.getElementById('siteFilter').addEventListener('change', loadOrders);
-            document.getElementById('countryFilter').addEventListener('change', loadOrders);
-            document.getElementById('managerFilter').addEventListener('change', loadOrders);
+            siteFilterEl.addEventListener('change', loadOrders);
+            countryFilterEl.addEventListener('change', function () {
+                syncSiteFilterOptions();
+                loadOrders();
+            });
+            managerFilterEl.addEventListener('change', function () {
+                syncSiteFilterOptions();
+                loadOrders();
+            });
             document.getElementById('dateFrom').addEventListener('change', loadOrders);
             document.getElementById('dateTo').addEventListener('change', loadOrders);
 

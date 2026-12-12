@@ -316,18 +316,22 @@ class User(UserMixin):
             return False
         return (not self.is_admin()) or self.can_manage_own_products()
 
-    def can_manage_users(self):
+    def can_manage_users(self, conn=None):
         """Check if user can manage other users and permissions (super admin privilege)"""
         # 'admin' username always has this right as a safety net
         if self.username == 'admin':
             return True
-        conn = get_db_connection()
+        own_conn = conn is None
+        if own_conn:
+            conn = get_db_connection()
         try:
             user = conn.execute('SELECT can_manage_users FROM users WHERE id = ?', (self.id,)).fetchone()
-            conn.close()
-            return user and user['can_manage_users'] == 1
-        except:
+            return bool(user and user['can_manage_users'])
+        except Exception:
             return False
+        finally:
+            if own_conn and conn is not None:
+                conn.close()
 
     def can_view_reconciliation(self):
         """Check if user can access partner reconciliation page (read-only gate).
@@ -501,12 +505,17 @@ def _transition_external_operation(operation_id, target_status, **kwargs):
     return _run_sqlite_write_with_retry(_transition)
 
 
-def get_all_managers():
+def get_all_managers(conn=None):
     """Get list of all unique site managers"""
-    conn = get_db_connection()
-    managers = conn.execute('SELECT DISTINCT manager FROM sites WHERE manager IS NOT NULL AND manager != "" ORDER BY manager').fetchall()
-    conn.close()
-    return [m['manager'] for m in managers]
+    own_conn = conn is None
+    if own_conn:
+        conn = get_db_connection()
+    try:
+        managers = conn.execute('SELECT DISTINCT manager FROM sites WHERE manager IS NOT NULL AND manager != "" ORDER BY manager').fetchall()
+        return [m['manager'] for m in managers]
+    finally:
+        if own_conn and conn is not None:
+            conn.close()
 
 
 def parse_json_field(value):
@@ -17510,10 +17519,10 @@ def shipping():
     carriers = conn.execute('SELECT * FROM shipping_carriers WHERE is_active = 1').fetchall()
     
     # Get all managers for filter
-    managers = get_all_managers()
+    managers = get_all_managers(conn=conn)
     
     # Get sites for filter
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is None:
         sites = conn.execute('SELECT id, url, manager, country FROM sites').fetchall()
     elif not allowed_sources:
@@ -17636,7 +17645,7 @@ def au_orders_sheet():
             '<p>「澳洲发货表」仅限拥有澳洲站点权限的账号查看。</p></div>'), 403
     conn = get_db_connection()
     au_sites = [r['url'] for r in conn.execute("SELECT url FROM sites WHERE country='AU'").fetchall()]
-    allowed = get_user_customer_info_sources(current_user)
+    allowed = get_user_customer_info_sources(current_user, conn=conn)
     if allowed is not None:
         au_sites = [u for u in au_sites if u in allowed]
     if not au_sites:
@@ -18104,7 +18113,7 @@ def get_pending_orders():
     params = []
     
     # Apply source filter
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
         if not allowed_sources:
             # User has restricted access but valid sources list is empty -> no access
@@ -18540,7 +18549,7 @@ def get_pending_outcome_orders():
           )
         """
 
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
         if not allowed_sources:
             query += ' AND 1=0'
@@ -18714,7 +18723,7 @@ def pending_outcome_ids_before():
              "COALESCE(delivery_confirmed, 0) = 0",
              "date_created < ?"]   # 'YYYY-MM-DD' < 'YYYY-MM-DDT..' → excludes the day itself
     params = [date]
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
         if not allowed_sources:
             conn.close()
@@ -18771,7 +18780,7 @@ def get_shipped_orders():
     conditions = ["o.status IN ('on-hold', 'shipped', 'partial-shipped')"]
     params = []
 
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
         if allowed_sources:
             placeholders = ','.join(['?' for _ in allowed_sources])
@@ -18972,7 +18981,7 @@ def find_orders_by_tracking():
     like_term = f'%{q}%'
     params = [like_term] * 5
 
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
         if not allowed_sources:
             conn.close()
@@ -20629,7 +20638,7 @@ def get_carriers():
     history yet.
     """
     conn = get_db_connection()
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
 
     if allowed_sources is None:
         # No restrictions
@@ -20837,8 +20846,8 @@ def get_carriers_for_site():
 
     # Block probing of sites this user isn't authorized for — otherwise a
     # restricted user could pass any site URL here and learn its carriers.
-    allowed_sources = get_user_customer_info_sources(current_user)
     conn = get_db_connection()
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     source = _resolve_site_source(conn, requested_source, allowed_sources)
     if not source:
         conn.close()
@@ -22484,7 +22493,7 @@ def _australia_shipping_export_rows(status_kind='shipped'):
     ]
     params = []
 
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
         if not allowed_sources:
             conn.close()
@@ -23244,7 +23253,7 @@ def export_orders():
     conn = get_db_connection()
     
     # Get user's allowed sources
-    allowed_sources = get_user_customer_info_sources(current_user)
+    allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     
     # Build query
     query = 'SELECT o.*, s.manager FROM orders o LEFT JOIN sites s ON o.source = s.url'

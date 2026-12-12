@@ -58,26 +58,31 @@ def has_full_customer_info_access(user: Any, conn: Any = None) -> bool:
     if not is_admin:
         return False
 
-    can_manage_fn = getattr(user, "can_manage_users", None)
-    if callable(can_manage_fn):
-        try:
-            if bool(can_manage_fn()):
-                return True
-        except Exception:
-            pass
-    elif isinstance(can_manage_fn, (bool, int)) and bool(can_manage_fn):
-        return True
-
+    # 若已持有数据库连接，优先复用当前连接直接查询，避免在单进程连接池上限较小时嵌套借用新连接引发自锁等待
     if conn is not None and getattr(user, "id", None) is not None:
         try:
             row = conn.execute(
                 "SELECT can_manage_users FROM users WHERE id = ?",
                 (user.id,),
             ).fetchone()
-            if row and bool(_row_val(row, "can_manage_users", 0)):
-                return True
+            if row is not None:
+                return bool(_row_val(row, "can_manage_users", 0))
         except Exception:
             pass
+
+    can_manage_fn = getattr(user, "can_manage_users", None)
+    if callable(can_manage_fn):
+        try:
+            return bool(can_manage_fn(conn=conn))
+        except TypeError:
+            try:
+                return bool(can_manage_fn())
+            except Exception:
+                pass
+        except Exception:
+            pass
+    elif isinstance(can_manage_fn, (bool, int)) and bool(can_manage_fn):
+        return True
 
     return False
 
