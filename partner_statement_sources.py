@@ -407,11 +407,15 @@ def _service_lines(conn, partner, start, end, scope_sql, scope_args, warehouses,
                 or decision.get('reason') not in ('original','ordinary','warehouse_omission')
                 or not isinstance(decision.get('evidence'), str) or not decision['evidence'].strip()):
             raise ValueError('补发分类仅允许有效类型和核对依据')
+    # Preserve the original package history for reship classification. Exclude
+    # a September order from the new balance even if dispatched in October.
     legacy = _legacy_service_lines(conn,partner,start,end,scope_sql,scope_args,warehouses,decisions,parcels,
                                     transit_ids[0] if transit_ids else None)
     legacy = [line for line in legacy if not any(r['effective_from'] <= line['shipped_at'][:10] < r['effective_to'] for r in rules)]
     per_unit = _unit_service_lines(parcels,start,end,warehouses,rules)
     result = sorted(legacy+per_unit,key=lambda row:(row['shipped_at'],row['shipment_id']))
+    if start >= '2026-10-01':
+        result = [row for row in result if (row.get('order_date') or '')[:10] >= '2026-10-01']
     if set(decisions) - {row['shipment_id'] for row in result}:
         raise ValueError('补发分类包含本期范围外的运单')
     return result,rules
@@ -574,8 +578,10 @@ def build_snapshot(conn, partner, year, month, mode, business, cost_lookup, *, d
                    'cost_recovery': 0., 'partner_profit': 0., 'our_receivable': 0., 'pending_count': 0,
                    'known_revenue': 0., 'order_ids': set()} for kind,label in LABELS.items()}
     pending_orders = set()
+    open_period = start >= '2026-10-01'
+    unresolved_losses = Decimal(0)
     # Limit the whole transition month, including service-only statements.
-    restricted = not orders or end > CUTOVER_LOCAL.date().isoformat()
+    restricted = not orders or open_period
     for order in orders:
         site = site_index[order['source']]
         success = _success(order, site)
@@ -651,6 +657,14 @@ def build_snapshot(conn, partner, year, month, mode, business, cost_lookup, *, d
                     'returned':bool(order['is_undelivered']), 'row_kind':'product'}
                 order_rows.append(row)
         loss = dec(order['shipping_loss_amount']) if order['is_undelivered'] else Decimal(0)
+        if open_period and (loss or order.get('is_problem_return')):
+            # Do not offset either party, even for a split order. Audit amounts
+            # stay outside net goods and never become a synthetic receipt.
+            unresolved_losses += loss
+            pending_orders.add(order['id'])
+            for line in order_rows:
+                line['incident_review'] = True
+            loss = Decimal(0)
         losses = allocate(loss,[row['nominal_revenue'] or row['quantity'] for row in order_rows])
         if not order_rows and (success or loss):
             order_rows = [_private_pending('订单商品、数量或金额分摊依据不足')]
@@ -754,9 +768,11 @@ def build_snapshot(conn, partner, year, month, mode, business, cost_lookup, *, d
             'packing_policy':'按中转实发支数计费；失败、取消、退款、退回及补发均收费' if unit_billing else '每原订单首次出库收费；普通补发收费，仓库漏发免收',
             'packing_pending':fee_pending,'pending_orders':len(pending_orders),'ready':ready,
             'amounts_label':'完整核算' if ready else '已核实行小计 · 待核实行未计入',
-            'service_fee_offset':False,'sales_date_basis':'下单月份','service_date_basis':'实际出库月份',
+            'service_fee_offset':False,'sales_date_basis':'下单月份',
+            'service_date_basis':'实际出库月份，剔除起算日前订单' if open_period else '实际出库月份',
+            'unresolved_loss_excluded':num(unresolved_losses),'opening_settled':not open_period,
             'reship_policy':'所有实际发出的中转商品逐支收费' if unit_billing else '普通补发收费，仓库漏发免收',
-            'note':'中转商品不返还合伙人备货成本、不分商品利润；中转退件运费损失归我方另账。打包费以 CNY 单列，不自动抵扣商品货款。代收及实收回款另核凭证。'},
+            'note':'中转商品不参与自备货分润。未确认损失单列。打包费以 CNY 单列，不自动抵扣商品货款。代收及实收回款另核凭证。'},
         'ratios':{'cost':str(cr),'partner_profit':str(pp),'our_profit':str(op)},
         'scope_sites':(sorted({r['source'] for r in source_lines + fees if r.get('source') and not r['pending']})
                        if restricted else [site['url'] for site in sites])}

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}10 月起未结核对 · 内部财务{% endblock %}
+{% block content %}
+<style>
+#opening{max-width:1150px;margin:auto;padding-bottom:48px}
+#opening .panel{border:1px solid #cbd5e1;border-radius:12px;background:#fff;color:#17263c;padding:clamp(15px,3vw,26px);margin-bottom:18px}
+#opening .period{color:#036661;font-weight:600;letter-spacing:.03em}
+#opening h1{font-size:1.65rem;margin:10px 0 16px}#opening h2{font-size:1.14rem;font-weight:650;margin:0 0 12px}
+#opening p{font-size:.94rem;color:#536479;line-height:1.7;margin:6px 0 12px}
+#opening .ledger{overflow:auto}#opening table{width:100%;font-size:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#opening th,#opening td{padding:11px;text-align:right;border-bottom:1px solid #e1e8ee}
+#opening th{background:#f1f6f8;color:#334b60}#opening td:first-child,#opening th:first-child{text-align:left}
+#opening summary{cursor:pointer;color:#006b67;font-weight:600;margin:14px 0}
+#opening .hold{color:#894419;background:#fff4dc;border-radius:6px;padding:10px 13px}
+#opening .money{font-weight:650;color:#006b67}
+</style>
+<section id="opening">
+ <div class="panel">
+  <a href="/partner-reconciliation">返回合伙人对账</a>
+  <h1>10 月起未结核对</h1>
+  <div class="period">2026 年 10 月 1 日起 · 各站当地下单日 · 内部试算</div>
+  <p>此前 {{ report.prior.all or 0 }} 笔记录按已结处理。其中 {{ report.prior.crossed or 0 }} 笔金毅金谷跨月发货，未重复计入本期。原账和回款凭证保持不变。</p>
+  {% if report.invalid_dates %}<p class="hold">{{ report.invalid_dates }} 笔下单时间缺失或无效，未计入任一账期，也不模拟取消。</p>{% endif %}
+ </div>
+ <div class="panel">
+  <h2>金毅金谷 · 波兰发货核对</h2>
+  <p>按母单去重。试算基数只取有对应发货记录、妥投证据和一致站点标识的订单，扣除客户运费。需另核货权和回款，缺证据不得结账。</p>
+  <div class="ledger"><table><thead><tr><th>下单月</th><th>站点全部</th><th>两人有发货记录</th><th>试算单数</th><th>其中缺仓依据</th><th>商品基数 PLN</th><th>待核损失 PLN</th></tr></thead>
+  <tbody>{% for m in report.months %}<tr><td>{{ m.month }}</td><td>{{ m.all }}</td><td>{{ m.dispatched }}</td><td>{{ m.eligible }}</td><td>{{ m.unverified }}</td><td class="money">{{ "{:,.2f}".format(m.basis) }}</td><td>{{ "{:,.2f}".format(m.loss) }}</td></tr>{% else %}<tr><td colspan="7">当前没有可核记录</td></tr>{% endfor %}</tbody></table></div>
+  <p class="hold">本页只供核对。待核损失单独记录，不自动冲抵。中转管理费按实际出库及有效规则用人民币单列，剔除期初前的订单。</p>
+  <details><summary>查看波兰站全部订单的分类</summary>
+   <div class="ledger"><table><tbody>{% for label,n in report.reasons %}<tr><td>{{ label }}</td><td>{{ n }}</td></tr>{% endfor %}</tbody></table></div>
+  </details>
+ </div>
+ <div class="panel">
+  <h2>黄彪 · 捷克 02 仓独立核对</h2>
+  <p>当前库存归黄彪。InPost 上门和自提柜分开记录。仓库报价由货主处理。品牌、站点和运单号均不能单独决定货权或回款。</p>
+  <p>以北京时间 15:00 为界。仓库受理时间决定预计处理日，实际出库和收款各自核凭证。</p>
+  {% set book = report.cz02 %}
+  {% if book and book.records %}
+  <div class="ledger"><table><thead><tr><th>有效回执</th><th>上门</th><th>自提柜</th><th>15:00 后受理</th><th>有出库凭证</th><th>待核</th><th>预计代收 PLN</th></tr></thead>
+  <tbody><tr><td>{{ book.records }}</td><td>{{ book.services.inpost_home or 0 }}</td><td>{{ book.services.inpost_locker or 0 }}</td><td>{{ book.counts.after_cutoff or 0 }}</td><td>{{ book.counts.dispatch_proven or 0 }}</td><td>{{ book.counts.pending or 0 }}</td><td>{{ "{:,.2f}".format(book.expected) }}</td></tr></tbody></table></div>
+  {% else %}<p class="hold">当前未接入核准回执。未取得数据不能认定为零业务。</p>{% endif %}
+ </div>
+ <div class="panel">
+  <h2>所有站点 · 期初前未发货检查</h2>
+  <p>模拟取消 {{ report.prior.cancel_preview or 0 }} 笔。保留有付款、物流或其他冲突线索的记录。没有修改源站、发送通知或发起退款。</p>
+  <details><summary>核对每笔记录的原状态与模拟状态</summary><div class="ledger"><table><thead><tr><th>内部订单</th><th>市场</th><th>下单日</th><th>原状态</th><th>模拟状态</th><th>依据</th></tr></thead><tbody>
+  {% for item in report.cancellations %}<tr><td>{{ item.id }}</td><td>{{ item.market }}</td><td>{{ item.local_date }}</td><td>{{ item.status }}</td><td>{{ item.proposed }}</td><td>{{ item.reason }}</td></tr>{% endfor %}
+  </tbody></table></div></details>
+ </div>
+</section>
+{% endblock %}

@@ -3,6 +3,10 @@
 {% block title %}合伙人对账 - 苍赋管理系统{% endblock %}
 
 {% block content %}
+{% if can_review_opening %}
+<a class="btn btn-primary mb-3" href="{{ url_for('reconciliation_opening_review') }}">10 月起未结对账核对</a>
+{% endif %}
+<div class="small mb-3 text-body-secondary">未收余额从 2026 年 10 月起算。此前账期保留原账，按已结清显示。来源待核的账单及其收款暂不计入，未关联账单的收款不自动抵扣。</div>
 <a class="btn btn-outline-info mb-3" href="{{ url_for('reconciliation_v2.page') }}">模块化对账 · 货权 / 费用 / 资金核销</a>
 <style>
 /* ========== Partner Reconciliation Page Custom Styles ========== */
@@ -2117,7 +2121,7 @@ async function loadOverview() {
             tbody.innerHTML = '<tr><td colspan="4" class="text-center text-muted py-4">暂无合伙人</td></tr>';
         } else {
             tbody.innerHTML = data.partners.map(p => `<tr>
-                <td class="ps-4 text-white">${p.name} <span class="badge bg-dark text-muted ms-1" style="font-weight:400;">${p.currency || 'PLN'}</span></td>
+                <td class="ps-4 text-white">${p.name} <span class="badge bg-dark text-muted ms-1" style="font-weight:400;">${p.currency || 'PLN'}</span>${p.pending_statements ? '<div class="small text-warning">'+p.pending_statements+' 张待核，未计入余额</div>' : ''}</td>
                 <td class="text-end text-info">${dual(p.total_receivable_pln, p.total_receivable_cny, p.currency)}</td>
                 <td class="text-end text-success">${dual(p.total_received_pln, p.total_received_cny, p.currency)}</td>
                 <td class="text-end pe-4 ${p.outstanding_pln>0?'text-warning':'text-muted'}">${dual(p.outstanding_pln, p.outstanding_cny, p.currency)}</td>
@@ -3992,7 +3996,7 @@ async function loadStatements() {
         partnersCache.forEach(p => partnerMap[p.id] = p.name);
 
         tbody.innerHTML = statementsCache.map(s => {
-            const statusBadge = getStatusBadge(s.status);
+            const statusBadge = s.opening_settled ? '<span class="badge bg-success">期初前已结清</span>' : getStatusBadge(s.status);
             const manualTag = s.is_manual ? '<span class="badge bg-warning text-dark ms-1">手工</span>' : '';
             const modeTag = s.calc_mode === 'actual' ? '<span class="badge ms-1" style="background:rgba(56,189,248,0.85);color:#04293a;">实际毛利</span>' : '';
             const sourceTag = s.source_revision ? `<div class="small mt-1"><span class="badge bg-info text-dark">按商品来源 · 第 ${s.source_revision} 版</span>${!s.source_ready ? ' <span class="badge bg-warning text-dark">待核实</span>' : ''}<div class="text-white-50 mt-1">打包费 ${fmt(s.packing_fee_cny)} CNY（单列）</div></div>` : '';
@@ -4356,8 +4360,8 @@ async function openStatementDetail(id) {
                             <div class="text-success">${dual(s.total_received_pln || 0, s.total_received_cny, curr)}</div>
                         </div>
                         <div class="col-md-6">
-                            <div class="text-white-50 small">未收余额</div>
-                            <div class="${s.outstanding_pln > 0.01 ? 'text-warning' : 'text-success'}">${dual(s.outstanding_pln || 0, s.outstanding_cny, curr)}</div>
+                            <div class="text-white-50 small">${s.opening_settled ? '期初前已结清' : '未收余额'}</div>
+                            <div class="${s.opening_pending || s.outstanding_pln > 0.01 ? 'text-warning' : 'text-success'}">${s.opening_pending ? '来源待核，未计入余额' : dual(s.outstanding_pln || 0, s.outstanding_cny, curr)}</div>
                         </div>
                     </div>
                     <div class="row g-2 mb-3">

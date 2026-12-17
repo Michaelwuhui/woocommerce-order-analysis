@@ -13434,12 +13434,33 @@ def partner_reconciliation_page():
     import time
     resp = make_response(render_template('partner_reconciliation.html',
                           is_recon_admin=is_recon_admin,
+                          can_review_opening=is_recon_admin and current_user.get_accessible_partner_ids() is None,
                           is_super_admin=(current_user.username == 'admin'),
                           cache_bust=int(time.time())))
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     resp.headers['Pragma'] = 'no-cache'
     resp.headers['Expires'] = '0'
     return resp
+
+
+@app.route('/partner-reconciliation/opening')
+@login_required
+@reconciliation_api_required
+def reconciliation_opening_review():
+    """All-market preview for internal finance. Never called by a shipper."""
+    if not _is_reconciliation_admin() or current_user.get_accessible_partner_ids() is not None:
+        return jsonify(error='仅限内部对账负责人'), 403
+    from reconciliation_opening import load_review
+    conn = get_db_connection()
+    try:
+        review = load_review(conn)
+    except (ValueError, RuntimeError):
+        return jsonify(error='核对证据不完整，未计算余额'), 503
+    finally:
+        conn.close()
+    response = make_response(render_template('reconciliation_opening.html', report=review))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @app.route('/api/partners')
@@ -13709,6 +13730,7 @@ def api_list_statements():
     for r in rows:
         d = dict(r)
         d['currency'] = partner_meta.get(d['partner_id'],{}).get('currency') or 'PLN'
+        d['opening_settled'] = (d['period_year'],d['period_month']) < (2026,10)
         if d['id'] in version_metadata and partner_meta.get(d['partner_id'],{}).get('code')=='poland_jin':
             version = version_metadata[d['id']]
             d.update(source_revision=version['revision'],source_ready=bool(version['settlement_ready']),
@@ -14642,14 +14664,17 @@ def api_recon_dashboard_aging():
             return jsonify({'error': '合伙人不存在'}), 404
         currency = partner['currency'] or 'PLN'
 
+        from reconciliation_opening import pending_statement_ids
+        pending = pending_statement_ids(conn, partner_id)
         # Each statement + sum of its receipts
         rows = conn.execute('''
             SELECT s.id, s.period_year, s.period_month, s.our_receivable_pln,
                    s.exchange_rate_cny, s.status, s.created_at,
                    COALESCE(SUM(pr.amount_pln), 0) AS received
             FROM reconciliation_statements s
-            LEFT JOIN partner_receipts pr ON pr.statement_id = s.id
+            LEFT JOIN partner_receipts pr ON pr.statement_id = s.id AND pr.partner_id = s.partner_id
             WHERE s.partner_id = ?
+              AND (s.period_year > 2026 OR (s.period_year = 2026 AND s.period_month >= 10))
             GROUP BY s.id
             ORDER BY s.period_year, s.period_month
         ''', (partner_id,)).fetchall()
@@ -14666,6 +14691,8 @@ def api_recon_dashboard_aging():
         total_outstanding_cny = 0.0
 
         for r in rows:
+            if r['id'] in pending:
+                continue
             owed = float(r['our_receivable_pln'] or 0) - float(r['received'] or 0)
             if owed <= 0.01:  # already settled
                 continue
@@ -14716,6 +14743,7 @@ def api_recon_dashboard_aging():
             'currency': currency,
             'today': today.isoformat(),
             'buckets': buckets,
+            'pending_statements': len(pending),
             'total_outstanding': round(total_outstanding, 2),
             'total_outstanding_cny': round(total_outstanding_cny, 2),
         })
@@ -15069,6 +15097,8 @@ def api_get_statement(stmt_id):
             return jsonify({'error':'对账单不存在'}),404
         if not _check_partner_access(stmt['partner_id']):
             return jsonify({'error':'无权查看'}),403
+        from reconciliation_opening import pending_statement_ids
+        pending = stmt_id in pending_statement_ids(conn, stmt['partner_id'])
         receipts = [dict(row) for row in conn.execute('SELECT * FROM partner_receipts WHERE statement_id=? ORDER BY receipt_date DESC',(stmt_id,)).fetchall()]
         snapshot = read_version(conn,stmt_id)
     finally:
@@ -15077,11 +15107,16 @@ def api_get_statement(stmt_id):
     _enrich_statement_cny(result,stmt['currency'] or 'PLN')
     result['receipts'] = receipts
     result['total_received_pln'] = round(sum(row['amount_pln'] or 0 for row in receipts),2)
-    result['outstanding_pln'] = round((stmt['our_receivable_pln'] or 0)-result['total_received_pln'],2)
+    result['opening_settled'] = (stmt['period_year'],stmt['period_month']) < (2026,10)
+    result['opening_pending'] = pending
+    result['outstanding_pln'] = 0 if result['opening_settled'] else round(
+        (stmt['our_receivable_pln'] or 0)-result['total_received_pln'],2)
     rate = result.get('effective_rate_cny')
     if rate:
         result['total_received_cny'] = round(result['total_received_pln']*rate,2)
         result['outstanding_cny'] = round(result['outstanding_pln']*rate,2)
+    if pending:
+        result['outstanding_pln'] = result['outstanding_cny'] = None
     if snapshot:
         if snapshot.get('schema_version') == 1:
             result['source_snapshot'] = {key:value for key,value in snapshot.items()
@@ -15197,6 +15232,8 @@ def api_export_statement(stmt_id):
     ).fetchall()
     from partner_statement_sources import read_version
     snapshot = read_version(conn,stmt_id,details=True)
+    from reconciliation_opening import pending_statement_ids
+    pending = stmt_id in pending_statement_ids(conn, stmt['partner_id'])
     conn.close()
 
     data = dict(stmt)
@@ -15205,6 +15242,9 @@ def api_export_statement(stmt_id):
     rate = data.get('effective_rate_cny')
     total_received = round(sum((r['amount_pln'] or 0) for r in receipts), 2)
     outstanding = round((data.get('our_receivable_pln') or 0) - total_received, 2)
+    opening_settled = (data['period_year'],data['period_month']) < (2026,10)
+    if opening_settled:
+        outstanding = 0
     received_cny = round(total_received * rate, 2) if rate else None
     outstanding_cny = round(outstanding * rate, 2) if rate else None
 
@@ -15378,7 +15418,10 @@ def api_export_statement(stmt_id):
             ac = live.get('actual_cost_pln') or 0
             summary_rows.append(('实际产品成本（参考）', ac, round(ac * rate, 2) if rate else None, False, False))
     summary_rows.append(('已收', total_received, received_cny, False, False))
-    summary_rows.append(('未收', outstanding, outstanding_cny, True, False))
+    if pending:
+        summary_rows.append(('未收待核实，未计入余额', None, None, True, False))
+    else:
+        summary_rows.append(('期初前已结清' if opening_settled else '未收', outstanding, outstanding_cny, True, False))
 
     for label, pln, cny, is_total, is_count in summary_rows:
         fl = total_fill if is_total else None
@@ -16041,8 +16084,11 @@ def api_get_reconciliation_rate():
 @reconciliation_api_required
 def api_reconciliation_overview():
     """Overview: total receivable, total received, outstanding, per partner"""
+    from reconciliation_opening import pending_statement_ids
     allowed_ids = current_user.get_accessible_partner_ids()
     conn = get_db_connection()
+    if hasattr(conn, '_raw'):
+        conn._raw.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
 
     # Get partners
     if allowed_ids is None:
@@ -16061,17 +16107,23 @@ def api_reconciliation_overview():
     total_received_cny = 0
 
     for p in partners:
-        # Sum PLN amounts
-        recv_row = conn.execute('''SELECT COALESCE(SUM(our_receivable_pln), 0) as total
-            FROM reconciliation_statements WHERE partner_id = ?''', (p['id'],)).fetchone()
-        paid_row = conn.execute('''SELECT COALESCE(SUM(amount_pln), 0) as total
-            FROM partner_receipts WHERE partner_id = ?''', (p['id'],)).fetchone()
-        receivable = round(recv_row['total'] or 0, 2)
-        received = round(paid_row['total'] or 0, 2)
+        # Keep all historical records intact. Never use the receipt's date
+        # as a substitute for an explicitly linked statement period.
+        pending = pending_statement_ids(conn, p['id'])
+        receipt_rows = conn.execute('''SELECT r.statement_id, r.amount_pln, r.exchange_rate_cny, r.amount_cny, r.receipt_date
+            FROM partner_receipts r JOIN reconciliation_statements s
+                ON s.id=r.statement_id AND s.partner_id=r.partner_id
+            WHERE r.partner_id=? AND (s.period_year>2026 OR (s.period_year=2026 AND s.period_month>=10))
+            ''',(p['id'],)).fetchall()
+        receipt_rows = [r for r in receipt_rows if r['statement_id'] not in pending]
+        received = round(sum(float(r['amount_pln'] or 0) for r in receipt_rows),2)
 
         # Sum CNY amounts using each statement's historical rate
-        stmt_rows = conn.execute('''SELECT period_year, period_month, our_receivable_pln, exchange_rate_cny, our_receivable_cny
-            FROM reconciliation_statements WHERE partner_id = ?''', (p['id'],)).fetchall()
+        stmt_rows = conn.execute('''SELECT id, period_year, period_month, our_receivable_pln, exchange_rate_cny, our_receivable_cny
+            FROM reconciliation_statements WHERE partner_id = ?
+            AND (period_year>2026 OR (period_year=2026 AND period_month>=10))''', (p['id'],)).fetchall()
+        stmt_rows = [s for s in stmt_rows if s['id'] not in pending]
+        receivable = round(sum(float(s['our_receivable_pln'] or 0) for s in stmt_rows),2)
         p_receivable_cny = 0
         for sr in stmt_rows:
             r_cny = sr['our_receivable_cny']
@@ -16084,8 +16136,6 @@ def api_reconciliation_overview():
             p_receivable_cny += (r_cny or 0)
 
         # Sum received CNY from receipts
-        receipt_rows = conn.execute('''SELECT amount_pln, exchange_rate_cny, amount_cny, receipt_date
-            FROM partner_receipts WHERE partner_id = ?''', (p['id'],)).fetchall()
         p_received_cny = 0
         for rr in receipt_rows:
             a_cny = rr['amount_cny']
@@ -16113,6 +16163,7 @@ def api_reconciliation_overview():
             'id': p['id'],
             'name': p['name'],
             'currency': p['currency'] or 'PLN',
+            'pending_statements': len(pending),
             'total_receivable_pln': receivable,
             'total_received_pln': received,
             'outstanding_pln': round(receivable - received, 2),
@@ -16123,6 +16174,7 @@ def api_reconciliation_overview():
     conn.close()
     return jsonify({
         'partners': result,
+        'opening_date': '2026-10-01',
         'totals': {
             'total_receivable_pln': round(total_receivable, 2),
             'total_received_pln': round(total_received, 2),
