@@ -167,11 +167,17 @@ class User(UserMixin):
     
     def can_edit(self):
         """Check if user can edit/modify data (not a viewer)"""
+        from legacy_partner_scope import is_frozen_legacy_partner_user
+        if is_frozen_legacy_partner_user(self):
+            return False
         return self.role in ('admin', 'user')
     
     def can_ship(self):
         """Check if user has shipping EDIT permission (operate: ship / confirm /
         mark refused / problem-return / batch / etc.)."""
+        from legacy_partner_scope import is_frozen_legacy_partner_user
+        if is_frozen_legacy_partner_user(self):
+            return False
         if self.role == 'admin':
             return True
         # Check database for can_ship flag
@@ -1083,6 +1089,9 @@ def _resolve_user_sites(user_id):
 
 
 def get_user_editable_sources(user):
+    from legacy_partner_scope import is_frozen_legacy_partner_user
+    if is_frozen_legacy_partner_user(user):
+        return set()
     """Source URLs a user may EDIT (mutate orders) for. None = unrestricted.
       - super admin (username 'admin')            → None (edits everything)
       - sites the user MANAGES (sites.manager == their name) are auto-granted —
@@ -1465,6 +1474,18 @@ def all_site_sync_required(f):
             return jsonify({'error': '无权操作或查看全站同步'}), 403
         return f(*args, **kwargs)
     return decorated_function
+
+
+@app.before_request
+def _enforce_frozen_legacy_partner_readonly():
+    from legacy_partner_scope import is_frozen_legacy_partner_user, is_readonly_allowed_mutation_path
+    if is_frozen_legacy_partner_user(current_user):
+        if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+            if not is_readonly_allowed_mutation_path(request.path):
+                return jsonify({
+                    'error': '当前账号已切换为历史存量订单只读模式，写操作权限已关闭',
+                    'readonly': True,
+                }), 403
 
 
 def editor_required(f):

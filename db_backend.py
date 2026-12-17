@@ -977,6 +977,15 @@ class PgCompatCursor:
             self.connection._last_changes = 0
             return self
         compiled = self.connection.compile(text, params)
+        try:
+            import legacy_partner_scope as _lps
+            if _lps.is_frozen_legacy_partner_user():
+                _lps.check_db_write_allowed_for_legacy_partner(compiled.sql)
+                compiled.sql = _lps.rewrite_orders_sql_for_legacy_partner(compiled.sql, _code_spans)
+        except PermissionError:
+            raise
+        except Exception:
+            pass
         automatic_returning = False
         primary_key = None
         if compiled.table and not compiled.user_returning:
