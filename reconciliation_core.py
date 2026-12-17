@@ -5,7 +5,7 @@ results to binary float. All arithmetic and validation stay in Decimal here.
 """
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from inv_common import _table_exists
@@ -269,9 +269,18 @@ def configure_order(conn, order_id, data, actor):
     audit(conn, uid(), 'configure_order', order_id, data, actor)
 
 
-def audit(conn, key, kind, order_id, data, actor='system'):
+def audit(conn, key, kind, order_id, data, actor='system', *, after=None):
+    # Correction/recognition callers already lock the order and read the
+    # preceding action. A reference or hash is not a chronological tie-break.
+    stamp = now()
+    if after is not None:
+        previous = datetime.fromisoformat(after)
+        if previous.tzinfo is None:
+            previous = previous.replace(tzinfo=timezone.utc)
+        if datetime.fromisoformat(stamp) <= previous:
+            stamp = (previous.astimezone(timezone.utc) + timedelta(microseconds=1)).isoformat(timespec='microseconds')
     conn.execute('INSERT INTO rec_actions(id,kind,order_id,data,created_at,actor) VALUES (?,?,?,?,?,?)',
-                 (key, kind, order_id, dump(data), now(), str(actor)))
+                 (key, kind, order_id, dump(data), stamp, str(actor)))
 
 
 def done(conn, key):

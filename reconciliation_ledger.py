@@ -53,7 +53,14 @@ def record_bill(conn, shipment_id, data, actor):
             raise ReconciliationError('相同账单编号不能覆盖原凭证，请创建修订凭证')
         return
     data = {**data, 'shipment_id': shipment_id}
-    audit(conn, key, 'bill_verified', orders[0]['order_id'], data, actor)
+    # Shipment row is locked above. Keep the precedence of revisions even
+    # when the host clock repeats or goes backwards. References are opaque.
+    order_id = orders[0]['order_id']
+    previous = conn.execute(
+        "SELECT MAX(created_at) FROM rec_actions WHERE order_id=? AND kind='bill_verified'",
+        (order_id,),
+    ).fetchone()[0]
+    audit(conn, key, 'bill_verified', order_id, data, actor, after=previous)
 
 
 def latest_bills(conn, order_id):
@@ -324,11 +331,18 @@ def serializable(value):
 
 def recognize(conn, order_id, actor):
     conn.execute('SELECT id FROM orders WHERE id=?' + lock(conn), (order_id,)).fetchone()
+    # A pre-existing legacy snapshot can predate the modular ledger. Never
+    # post a second economic entitlement over an unresolved old statement.
+    from inv_common import _table_exists
+    if (_table_exists(conn, 'reconciliation_statement_orders') and
+            conn.execute('SELECT 1 FROM reconciliation_statement_orders WHERE order_id=? LIMIT 1',
+                         (order_id,)).fetchone()):
+        raise ReconciliationError('该订单已关联旧对账单，须先核验原权益，禁止重复入账')
     result = serializable(economics(conn, order_id))
     if result['pending']:
         raise ReconciliationError('待补全：' + '；'.join(result['pending']))
     digest = hashlib.sha256(dump(result).encode()).hexdigest()
-    previous = conn.execute("SELECT id,data FROM rec_actions WHERE order_id=? AND kind='economic_recognized' ORDER BY created_at DESC,id DESC LIMIT 1", (order_id,)).fetchone()
+    previous = conn.execute("SELECT id,data,created_at FROM rec_actions WHERE order_id=? AND kind='economic_recognized' ORDER BY created_at DESC,id DESC LIMIT 1", (order_id,)).fetchone()
     if previous and dump(json.loads(previous['data'])) == dump(result):
         return result
     chain = hashlib.sha256((digest + (previous['id'] if previous else '')).encode()).hexdigest()
@@ -345,7 +359,8 @@ def recognize(conn, order_id, actor):
         if delta or (p,c,u) not in prior:
             entry(conn, key, p, order, c, delta, u, now() if (p,c,u) in prior else dates.get((p,c,u),now()), {'economic_snapshot': digest, 'fx': result['fx'],
                   'adjustment': bool(prior), 'source_totals': result['totals']})
-    audit(conn, key, 'economic_recognized', order_id, result, actor)
+    audit(conn, key, 'economic_recognized', order_id, result, actor,
+          after=previous['created_at'] if previous else None)
     return result
 
 
@@ -491,14 +506,15 @@ def financial_correction(conn, order_id, values, reference, reason, actor):
     parcel_ids={p['id'] for p in shipments(conn,order_id)}
     if set(values.get('reshipment_ids', [])) - parcel_ids:
         raise ReconciliationError('补发包裹不属于该订单')
-    previous=conn.execute("SELECT data FROM rec_actions WHERE order_id=? AND kind='financial_correction' ORDER BY created_at DESC,id DESC LIMIT 1",(order_id,)).fetchone()
+    previous=conn.execute("SELECT data,created_at FROM rec_actions WHERE order_id=? AND kind='financial_correction' ORDER BY created_at DESC,id DESC LIMIT 1",(order_id,)).fetchone()
     combined=json.loads(previous['data'])['values'] if previous else {}
     for field,value in values.items():
         combined[field]={**combined.get(field,{}),**value} if isinstance(value,dict) else value
     key='financial-correction:'+order_id+':'+reference
     if done(conn,key):
         raise ReconciliationError('财务补全凭证已登记')
-    audit(conn,key,'financial_correction',order_id,{'values':combined,'reason':reason,'reference':reference},actor)
+    audit(conn,key,'financial_correction',order_id,{'values':combined,'reason':reason,'reference':reference},actor,
+          after=previous['created_at'] if previous else None)
 
 def balances(conn, allowed=None):
     amounts=defaultdict(Decimal)

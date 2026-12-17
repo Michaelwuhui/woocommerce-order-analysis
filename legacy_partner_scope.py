@@ -1,127 +1,193 @@
-"""波兰旧合作仓账号（金毅 #10、金谷 #11、钱品宏 #18）历史存量订单只读与捷克仓订单隔离模块。
-
-设计边界（2026-12-16 Michael 亲批方案 A）：
-1. 目标受限账号仅保留既有波兰仓历史订单、物流与对账的只读查看权限，关闭一切发货/打单/改单/同步写权限。
-2. 目标受限账号仅可查看切仓截止线（2026-12-16 12:00:00）前的既有历史波兰仓订单，
-   自动过滤并物理隐藏所有捷克 02 仓订单（含 2026-12-16 当日切仓新品/新 SKU 单及截止线后的全部新单）。
-3. 内部管理员、各站点负责人、财务、澳洲发货及无请求上下文的后台同步守护进程 100% 不受影响。
-"""
+"""Request identity and the deliberately small SQL surface of the legacy reader."""
 
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Iterable
+from typing import Any
 
-FROZEN_LEGACY_PARTNER_USER_IDS: frozenset[int] = frozenset({10, 11, 18})
+FROZEN_LEGACY_PARTNER_USER_IDS = frozenset({10, 11, 18})
 LEGACY_VISIBLE_ORDERS_VIEW = "legacy_partner_visible_orders"
-
-_READONLY_ALLOWED_POST_PATHS: frozenset[str] = frozenset({
-    "/login",
-    "/logout",
-    "/api/user/preferences",
-    "/api/users/change-password",
-})
-
-_SQL_RESERVED_AFTER_TABLE = (
-    r"WHERE|GROUP|ORDER|LIMIT|OFFSET|LEFT|RIGHT|INNER|OUTER|CROSS|FULL|NATURAL|"
-    r"JOIN|ON|USING|UNION|INTERSECT|EXCEPT|HAVING|WINDOW|FOR|FETCH"
+DENIED = "当前账号仅可查看本人已核实的历史记录"
+_ORDER_FIELDS = (
+    "id,number,source,date_created,status,currency,total,shipping_total,"
+    "carrier_status,carrier_status_at,delivery_confirmed,is_undelivered,"
+    "undelivered_at,shipping_loss_amount,is_problem_return,problem_return_at,"
+    "product_loss_amount,refunds"
+)
+_STATEMENT_FIELDS = (
+    "id,partner_id,period_year,period_month,status,total_orders,total_gross_pln,"
+    "total_net_pln,partner_profit_pln,our_receivable_pln,currency"
+)
+_SNAPSHOT_FIELDS = (
+    "statement_id,order_id,order_number,status_at_gen,total_at_gen,shipping_at_gen,"
+    "shipping_loss_at_gen,is_undelivered_at_gen,currency_at_gen,date_created"
 )
 
-_ORDERS_TABLE_REF_RE = re.compile(
-    r"\b(?P<kw>FROM|JOIN)\s+(?:public\.)?orders\b"
-    r"(?P<alias>\s+AS\s+[A-Za-z_][\w$]*|\s+(?!(" + _SQL_RESERVED_AFTER_TABLE + r")\b)[A-Za-z_][\w$]*)?",
-    flags=re.IGNORECASE,
-)
 
-_READ_QUERY_PREFIX_RE = re.compile(r"^\s*(?:WITH|SELECT)\b", flags=re.IGNORECASE)
-_WRITE_QUERY_PREFIX_RE = re.compile(
-    r"^\s*(?:INSERT|UPDATE|DELETE|ALTER|DROP|TRUNCATE|CREATE|REPLACE)\b",
-    flags=re.IGNORECASE,
-)
-_ALLOWED_WRITE_TABLE_RE = re.compile(
-    r"^\s*(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+(?:public\.)?user_preferences\b",
-    flags=re.IGNORECASE,
-)
+def frozen_user_id(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        uid = int(value)
+    except (ValueError, TypeError) as exc:
+        raise PermissionError(DENIED) from exc
+    return uid if uid in FROZEN_LEGACY_PARTNER_USER_IDS else None
+
+
+def request_user_id() -> int | None:
+    # user_loader itself uses this adapter. Never resolve current_user here.
+    from flask import g, has_request_context, session
+
+    if not has_request_context():
+        return None
+    session_id = frozen_user_id(session.get("_user_id"))
+    loaded = getattr(g, "_login_user", None)
+    loaded_id = frozen_user_id(getattr(loaded, "id", None))
+    if session_id and loaded_id and session_id != loaded_id:
+        raise PermissionError(DENIED)
+    return session_id or loaded_id
 
 
 def is_frozen_legacy_partner_user(user: Any = None) -> bool:
-    """判断给定用户对象（或当前 Flask 请求会话）是否属于冻结只读的波兰旧合作仓账号。
-    注意：严禁在此处直接解引用 flask_login.current_user，以免在 user_loader 首次查库时递归借连接耗尽连接池。
-    """
-    if user is not None:
-        if not getattr(user, "is_authenticated", False):
-            return False
-        try:
-            return int(getattr(user, "id", 0) or 0) in FROZEN_LEGACY_PARTNER_USER_IDS
-        except (TypeError, ValueError):
-            return False
-    try:
-        from flask import g, has_request_context, session
-        if not has_request_context():
-            return False
-        loaded = getattr(g, "_login_user", None)
-        if loaded is not None:
-            if not getattr(loaded, "is_authenticated", False):
-                return False
-            return int(getattr(loaded, "id", 0) or 0) in FROZEN_LEGACY_PARTNER_USER_IDS
-        raw_uid = session.get("_user_id")
-        if not raw_uid:
-            return False
-        return int(raw_uid) in FROZEN_LEGACY_PARTNER_USER_IDS
-    except Exception:
-        return False
+    if user is None:
+        return request_user_id() is not None
+    return bool(getattr(user, "is_authenticated", False) and
+                frozen_user_id(getattr(user, "id", None)) is not None)
 
 
 def is_readonly_allowed_mutation_path(path: str) -> bool:
-    p = (path or "").rstrip("/")
-    return p in _READONLY_ALLOWED_POST_PATHS or (path or "") in _READONLY_ALLOWED_POST_PATHS
+    return path in {"/login", "/logout", "/api/user/preferences", "/api/users/change-password"}
 
 
-def rewrite_orders_sql_for_legacy_partner(
-    sql: str,
-    code_spans_fn: Callable[[str], Iterable[tuple[int, int]]] | None = None,
-) -> str:
-    """在冻结只读合伙人的 Web 请求上下文中，将 SELECT 查询中的 orders 表透明替换为存量可见视图。"""
-    if not sql or "orders" not in sql.lower():
-        return sql
-    if not _READ_QUERY_PREFIX_RE.match(sql):
-        return sql
-
-    def _repl(match: re.Match[str]) -> str:
-        kw = match.group("kw")
-        alias = match.group("alias")
-        if alias:
-            return f"{kw} {LEGACY_VISIBLE_ORDERS_VIEW}{alias}"
-        return f"{kw} {LEGACY_VISIBLE_ORDERS_VIEW} AS orders"
-
-    if code_spans_fn is None:
-        return _ORDERS_TABLE_REF_RE.sub(_repl, sql)
-
-    spans = list(code_spans_fn(sql))
-    if not spans:
-        return sql
-    parts: list[str] = []
-    cursor = 0
-    for start, end in spans:
-        if start > cursor:
-            parts.append(sql[cursor:start])
-        parts.append(_ORDERS_TABLE_REF_RE.sub(_repl, sql[start:end]))
-        cursor = end
-    if cursor < len(sql):
-        parts.append(sql[cursor:])
-    return "".join(parts)
+# A full match is intentional. No arbitrary expressions, functions, CTEs,
+# secondary relations, comments embedded in identifiers, or statement batches.
+_IDENT = r'(?:"[a-z_][a-z_0-9]*"|[a-z_][a-z_0-9]*)'
+_COLUMN = rf'(?:{_IDENT}\s*\.\s*)?{_IDENT}'
+_FIELD = rf'(?:\*|{_COLUMN}|(?:count|sum|min|max|avg)\s*\(\s*(?:\*|{_COLUMN})\s*\))'
+_PROJECTION = rf'{_FIELD}(?:\s+as\s+{_IDENT})?'
+_BIND = r'(?:\?|%s)'
+_FILTER = rf'{_COLUMN}\s*=\s*{_BIND}'
+_SORT = rf'{_COLUMN}(?:\s+(?:asc|desc))?'
+_READ = re.compile(
+    rf'(?P<head>select\s+(?:distinct\s+)?{_PROJECTION}(?:\s*,\s*{_PROJECTION})*\s+from\s+)'
+    rf'(?:(?:"public"|public)\s*\.\s*)?"?(?P<table>orders|history_pending|history_recon|reconciliation_statements|reconciliation_statement_orders)"?'
+    rf'(?P<alias>\s+(?:as\s+)?(?!where\b|order\b|limit\b|group\b){_IDENT})?'
+    rf'(?P<tail>(?:\s+where\s+{_FILTER}(?:\s+and\s+{_FILTER})*)?'
+    rf'(?:\s+group\s+by\s+{_COLUMN}(?:\s*,\s*{_COLUMN})*)?'
+    rf'(?:\s+order\s+by\s+{_SORT}(?:\s*,\s*{_SORT})*)?'
+    rf'(?:\s+limit\s+{_BIND}(?:\s+offset\s+{_BIND})?)?)',
+    re.ASCII | re.IGNORECASE,
+)
+_AUTH_READ = re.compile(
+    r'select (?:\*|can_view_reconciliation|can_view_shipping) from users where id\s*=\s*\?'
+    r'|select partner_id from partner_users where user_id\s*=\s*\?'
+    r'|select preference_key, preference_value from user_preferences where user_id\s*=\s*\?'
+)
+_PASSWORD = "update users set password_hash = ? where id = ?"
+_PREFERENCE = (
+    "insert or replace into user_preferences (user_id, preference_key, preference_value) "
+    "values (?, ?, ?)"
+)
 
 
-def check_db_write_allowed_for_legacy_partner(sql: str) -> None:
-    """数据库游标级兜底防写保护：阻止冻结只读合伙人执行非个人偏好类的数据库写语句。"""
-    if not _WRITE_QUERY_PREFIX_RE.match(sql or ""):
+def _single_sql(sql: str) -> str:
+    if not isinstance(sql, str):
+        raise PermissionError(DENIED)
+    # Only strip leading comments, never splice tokens. Reject ambiguous lexing.
+    text = sql.strip()
+    while text.startswith(("--", "/*")):
+        if text.startswith("--"):
+            text = re.split(r"[\r\n]", text, maxsplit=1)[-1].lstrip() if re.search(r"[\r\n]", text) else ""
+        else:
+            comment, end, text = text[2:].partition("*/")
+            if not end or "/*" in comment:
+                raise PermissionError(DENIED)
+            text = text.lstrip()
+    return text.removesuffix(";").rstrip()
+
+
+def _self_write(normalized: str, params) -> bool:
+    from flask import has_request_context, request
+
+    if not has_request_context() or request.method != "POST":
+        return False
+    uid = request_user_id()
+    if uid is None:
+        return False
+    if normalized == _PASSWORD:
+        return (request.endpoint == "change_own_password" and request.path == "/api/users/change-password"
+                and len(params) == 2 and str(params[1]) == str(uid))
+    if normalized == _PREFERENCE:
+        return (request.endpoint == "user_preferences_api" and request.path == "/api/user/preferences"
+                and len(params) == 3 and str(params[0]) == str(uid) and params[1] == "source_display_mode")
+    return False
+
+
+def check_db_write_allowed_for_legacy_partner(sql: str, params=()) -> None:
+    text = _single_sql(sql)
+    normalized = " ".join(text.lower().split())
+    if _READ.fullmatch(text) or _AUTH_READ.fullmatch(normalized):
         return
-    try:
-        from flask import has_request_context, request
-        if has_request_context() and is_readonly_allowed_mutation_path(request.path):
-            return
-    except Exception:
-        pass
-    if _ALLOWED_WRITE_TABLE_RE.match(sql or ""):
+    if re.fullmatch(r"pragma busy_timeout=[0-9]+", normalized) or _self_write(normalized, params):
         return
-    raise PermissionError("当前账号已切换为历史订单只读模式，禁止执行写操作")
+    raise PermissionError(DENIED)
+
+
+def rewrite_orders_sql_for_legacy_partner(sql: str, code_spans_fn=None, *, params=(), postgres=True) -> str:
+    """Compile only the reader's SQL grammar. Rebuild the FROM clause by identity.
+
+    The inner projection prevents SELECT * from returning customer data, live
+    notes or the scope keys. The session ID is validated against three integers.
+    """
+    uid = request_user_id()
+    if uid is None:
+        raise PermissionError(DENIED)
+    text = _single_sql(sql)
+    normalized = " ".join(text.lower().split())
+    if _AUTH_READ.fullmatch(normalized):
+        if len(params) != 1 or str(params[0]) != str(uid):
+            raise PermissionError(DENIED)
+        return text
+    match = _READ.fullmatch(text)
+    if not match:
+        if re.fullmatch(r"pragma busy_timeout=[0-9]+", normalized) or _self_write(normalized, params):
+            return text
+        raise PermissionError(DENIED)
+
+    schema = "public." if postgres else "main."
+    table = match["table"].lower()
+    if table == "orders":
+        inner = (
+            f"SELECT {_ORDER_FIELDS} FROM {schema}{LEGACY_VISIBLE_ORDERS_VIEW} "
+            f"WHERE id IN (SELECT order_id FROM {schema}legacy_partner_order_access WHERE user_id={uid})"
+        )
+    elif table in ("history_pending", "history_recon"):
+        # These virtual relations are sealed here. They never call live
+        # shipping handlers or expose the entire country's financial data.
+        fields = ", ".join("v." + name for name in _ORDER_FIELDS.split(","))
+        projection = ""
+        if table == "history_pending":
+            criteria = ("u.can_view_shipping AND v.status IN ('processing','partial-shipped','offline') "
+                        "AND NOT COALESCE(v.delivery_confirmed,FALSE) AND NOT COALESCE(v.is_undelivered,FALSE)")
+        else:
+            projection = (", a.partner_id, substr(v.date_created,1,4) AS period_year, "
+                          "substr(v.date_created,6,2) AS period_month")
+            criteria = (f"u.can_view_reconciliation AND EXISTS (SELECT 1 FROM {schema}partner_users pu "
+                        "WHERE pu.user_id = a.user_id AND pu.partner_id = a.partner_id)")
+        inner = (
+            f"SELECT {fields}{projection} FROM {schema}{LEGACY_VISIBLE_ORDERS_VIEW} v "
+            f"JOIN {schema}legacy_partner_order_access a ON a.order_id = v.id "
+            f"JOIN {schema}users u ON u.id = a.user_id WHERE a.user_id={uid} AND {criteria}"
+        )
+    elif table == "reconciliation_statements":
+        snapshot = "snapshot_count" if postgres else "total_orders AS snapshot_count"
+        inner = (f"SELECT {_STATEMENT_FIELDS},{snapshot} FROM {schema}legacy_partner_statement_access "
+                 f"WHERE user_id={uid}")
+    else:
+        available = " AND snapshot_count IS NOT NULL" if postgres else ""
+        inner = (
+            f"SELECT {_SNAPSHOT_FIELDS} FROM {schema}reconciliation_statement_orders "
+            f"WHERE statement_id IN (SELECT id FROM {schema}legacy_partner_statement_access WHERE user_id={uid}{available})"
+        )
+    alias = match["alias"] or f" AS {table}"
+    return f"{match['head']}({inner}){alias}{match['tail']}"

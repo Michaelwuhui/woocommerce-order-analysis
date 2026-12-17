@@ -356,6 +356,9 @@ class User(UserMixin):
         """Check if user can edit reconciliation data (write access).
         Must have can_edit_reconciliation flag OR be super admin.
         Partner members (bound in partner_users) typically do NOT have this flag."""
+        from legacy_partner_scope import is_frozen_legacy_partner_user
+        if is_frozen_legacy_partner_user(self):
+            return False
         if self.username == 'admin':
             return True
         conn = get_db_connection()
@@ -419,7 +422,9 @@ class User(UserMixin):
           - Has permission + bound to partner(s): only those bound
           - Has permission + no bindings: None (all — internal finance role)
           - No permission: [] (blocked before reaching here)"""
-        if self.username == 'admin':
+        from legacy_partner_scope import is_frozen_legacy_partner_user
+        frozen = is_frozen_legacy_partner_user(self)
+        if self.username == 'admin' and not frozen:
             return None
         conn = get_db_connection()
         try:
@@ -433,7 +438,7 @@ class User(UserMixin):
             if rows:
                 return [r['partner_id'] for r in rows]
             # No bindings = internal finance, sees all
-            return None
+            return [] if frozen else None
         except:
             return []
 
@@ -1027,6 +1032,10 @@ def get_user_allowed_sources(user_id, is_admin=False, is_viewer=False):
     Admin and Viewer users can access all sources.
     Returns None if user has no restrictions (can see all), or a list of allowed URLs.
     """
+    from legacy_partner_scope import frozen_user_id
+    if frozen_user_id(user_id) is not None:
+        from legacy_partner_history import historical_sources
+        return historical_sources(get_db_connection, user_id)
     if is_admin or is_viewer:
         return None  # No restrictions for admin or viewer
     return _resolve_user_sites(user_id)
@@ -1037,6 +1046,9 @@ def get_user_customer_info_sources(user=None, conn=None):
     返回 None 表示全局可见（仅 admin / michael / 具备 can_manage_users 的全局管理员），
     否则返回本人负责站点与授权国家/站点的 URL 列表。
     支持在内部 test_request_context 中通过 g._override_customer_sources 继承外层用户范围。"""
+    from legacy_partner_scope import is_frozen_legacy_partner_user
+    if is_frozen_legacy_partner_user(user) or is_frozen_legacy_partner_user():
+        return []
     if has_request_context() and hasattr(g, '_override_customer_sources'):
         return g._override_customer_sources
     from customer_privacy_scope import get_user_customer_info_sources as _resolve_customer_sources
@@ -1478,14 +1490,13 @@ def all_site_sync_required(f):
 
 @app.before_request
 def _enforce_frozen_legacy_partner_readonly():
-    from legacy_partner_scope import is_frozen_legacy_partner_user, is_readonly_allowed_mutation_path
-    if is_frozen_legacy_partner_user(current_user):
-        if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
-            if not is_readonly_allowed_mutation_path(request.path):
-                return jsonify({
-                    'error': '当前账号已切换为历史存量订单只读模式，写操作权限已关闭',
-                    'readonly': True,
-                }), 403
+    from legacy_partner_scope import is_frozen_legacy_partner_user
+    # Resolve Flask-Login first (including remember cookies), then check the
+    # request identity used by the DB guard as well. Never call a live handler
+    # for a historical read, even when its method happens to be GET.
+    if is_frozen_legacy_partner_user(current_user) or is_frozen_legacy_partner_user():
+        from legacy_partner_history import handle_frozen_request
+        return handle_frozen_request(current_user, get_db_connection)
 
 
 def editor_required(f):
@@ -13314,7 +13325,7 @@ def _audit_log(statement_id, action, field=None, old=None, new=None, note=None, 
             conn.close()
 
 
-def _snapshot_statement_orders(statement_id, partner_id, year, month, conn):
+def _snapshot_statement_orders(statement_id, partner_id, year, month, conn, projection=None):
     """Freeze the list of orders that contributed to this statement.
 
     Stores a snapshot of (status, total, shipping, shipping_loss, ...) so the
@@ -13322,6 +13333,17 @@ def _snapshot_statement_orders(statement_id, partner_id, year, month, conn):
     edited. Replaces any previous snapshot for the same statement (re-generate
     case). Caller must pass an open connection — we don't commit.
     """
+    if projection is not None:
+        # [] deliberately clears stale rows for service-only or held periods.
+        conn.execute('DELETE FROM reconciliation_statement_orders WHERE statement_id = ?', (statement_id,))
+        for row in projection:
+            conn.execute('''INSERT INTO reconciliation_statement_orders
+                (statement_id,order_id,order_number,status_at_gen,total_at_gen,shipping_at_gen,
+                 shipping_loss_at_gen,is_undelivered_at_gen,currency_at_gen,date_created)
+                VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                (statement_id,row['id'],row['number'],row['status'],float(row['total']),0,
+                 float(row['shipping_loss_amount']),int(row['is_undelivered']),row['currency'],row['date_created']))
+        return len(projection)
     # Use partner's currency + bound sites to identify the orders
     p = conn.execute('SELECT currency FROM partners WHERE id = ?', (partner_id,)).fetchone()
     currency = (p['currency'] if p else 'PLN') or 'PLN'
@@ -14904,6 +14926,7 @@ def api_generate_statement():
         if mode not in ('contract','actual'):
             return jsonify({'error':'计算口径无效'}),400
         snapshot = {'schema_version':0,'business_detail':detail,'source_lines':[],'service_lines':[]}
+        projection = None
         net,actual_cost = detail['total_net_pln'],detail['actual_cost_pln']
         cost,p_profit,our_recv = _compute_statement_split(net,actual_cost,partner['cost_ratio'],
             partner['partner_profit_ratio'],partner['our_profit_ratio'],mode,shipping_loss=detail.get('shipping_loss') or 0)
@@ -14916,6 +14939,8 @@ def api_generate_statement():
                          if row.get('decision')}
             decisions.update(data.get('reship_decisions') or {})
             snapshot = _build_product_source_statement(conn,partner,year,month,mode,detail,decisions)
+            from statement_projection import apply_projection
+            detail, projection = apply_projection(snapshot, detail)
             # Explicit parcel classifications also apply to future months.
             import uuid
             from datetime import timezone
@@ -14930,7 +14955,8 @@ def api_generate_statement():
                          datetime.now(timezone.utc).isoformat(),str(current_user.id)))
                     service['classification_id'] = ident
             settlement = snapshot['settlement']
-            if not detail.get('total_orders') and not settlement['net'] and not snapshot['service_lines']:
+            if (not detail.get('total_orders') and not settlement['net'] and not snapshot['service_lines']
+                    and not settlement.get('pending_orders')):
                 raise ValueError('本期没有商品结算或中转出库服务记录，未生成空账单')
             net,cost,p_profit,our_recv = (settlement[key] for key in ('net','cost_recovery','partner_profit','our_receivable'))
             actual_cost = cost if mode=='actual' else sum(row.get('actual_partner_cost') or 0 for row in snapshot['source_lines'])
@@ -14953,7 +14979,7 @@ def api_generate_statement():
                 (partner_id,year,month,detail['total_orders'],detail['total_gross_pln'],net,cost,p_profit,our_recv,rate,our_cny,actual_cost,mode))
             stmt_id = cursor.lastrowid
         revision = save_version(conn,stmt_id,snapshot,current_user.id,previous)
-        snapshot_count = _snapshot_statement_orders(stmt_id,partner_id,year,month,conn)
+        snapshot_count = _snapshot_statement_orders(stmt_id,partner_id,year,month,conn,projection)
         _audit_log(stmt_id,'regenerate' if existing else 'create',note=f'按商品来源冻结第 {revision} 版；口径={mode}；商品应收={our_recv}；订单快照 {snapshot_count} 条；原版与明细已保留',conn=conn)
         conn.commit()
         return jsonify({'success':True,'id':stmt_id,'revision':revision,'calc_mode':mode,
@@ -15665,6 +15691,8 @@ def api_resolve_dispute(stmt_id):
         partner = conn.execute('SELECT * FROM partners WHERE id = ?', (partner_id,)).fetchone()
 
         if do_regen:
+            if partner and partner['code'] == 'poland_jin':
+                return jsonify({'error': '请先保留原账处理异议，再通过商品来源账单入口重新生成。'}), 409
             # Recalculate from current order data and update the statement totals
             detail = _calc_partner_recon_detail(partner_id, year, month)
             if detail is None:
@@ -15733,11 +15761,15 @@ def api_get_statement_snapshot_orders(stmt_id):
     """Batch-join current state once; optional pagination for old order snapshots."""
     conn = get_db_connection()
     try:
-        stmt = conn.execute('SELECT partner_id FROM reconciliation_statements WHERE id=?',(stmt_id,)).fetchone()
+        stmt = conn.execute('''SELECT st.partner_id, (
+            SELECT v.summary_json FROM reconciliation_statement_versions v
+            WHERE v.statement_id=st.id ORDER BY v.revision DESC LIMIT 1
+        ) AS source_summary FROM reconciliation_statements st WHERE st.id=?''',(stmt_id,)).fetchone()
         if not stmt:
             return jsonify({'error':'对账单不存在'}),404
         if not _check_partner_access(stmt['partner_id']):
             return jsonify({'error':'无权查看'}),403
+        scoped = bool(json.loads(stmt['source_summary'] or '{}').get('restricted_scope'))
         saved = conn.execute('''SELECT s.*,o.id AS live_order_id,o.status AS status_now,o.total AS total_now,
             o.shipping_total AS shipping_now,o.shipping_loss_amount AS shipping_loss_now,o.is_undelivered AS is_undelivered_now
             FROM reconciliation_statement_orders s LEFT JOIN orders o ON o.id=s.order_id
@@ -15747,6 +15779,15 @@ def api_get_statement_snapshot_orders(stmt_id):
     out = []
     for row in saved:
         item = dict(row)
+        if scoped:
+            # The live gross is the entire basket. It cannot be compared
+            # with one party's frozen merchandise amount or sent to it.
+            item.update(total_now=None, shipping_now=None, shipping_loss_now=None,
+                        amount_basis='verified_source_goods_excluding_parent_shipping')
+            item['drifted'] = (not item.pop('live_order_id') or item['status_now'] != item['status_at_gen']
+                               or bool(item['is_undelivered_now']) != bool(item['is_undelivered_at_gen']))
+            out.append(item)
+            continue
         item['drifted'] = (not item.pop('live_order_id') or item['status_now']!=item['status_at_gen']
             or abs(float(item['total_now'] or 0)-float(item['total_at_gen'] or 0))>.01
             or abs(float(item['shipping_now'] or 0)-float(item['shipping_at_gen'] or 0))>.01

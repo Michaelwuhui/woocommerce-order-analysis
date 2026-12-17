@@ -31,6 +31,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+import legacy_partner_scope as _legacy
+
 try:
     import psycopg
     from psycopg import errors as _pg_errors
@@ -886,6 +888,22 @@ class PgCompatConnection:
         )
 
 
+def _guard_request_sql(sql, params=(), *, postgres=True):
+    # Check the original statement before driver shortcuts, catalog lookups
+    # and SQLite UPSERT translation. A failed policy must never run raw SQL.
+    if not _legacy.is_frozen_legacy_partner_user():
+        return sql
+    _legacy.check_db_write_allowed_for_legacy_partner(sql, params)
+    return _legacy.rewrite_orders_sql_for_legacy_partner(
+        sql, params=params, postgres=postgres
+    )
+
+
+def _deny_legacy_bulk():
+    if _legacy.is_frozen_legacy_partner_user():
+        raise PermissionError(_legacy.DENIED)
+
+
 class PgCompatCursor:
     def __init__(self, connection: PgCompatConnection, raw_cursor):
         self.connection = connection
@@ -953,7 +971,7 @@ class PgCompatCursor:
 
     def execute(self, sql, params=()):
         self._synthetic = None
-        text = str(sql)
+        text = str(_guard_request_sql(sql, params))
         if re.match(r"^\s*PRAGMA\b", text, re.IGNORECASE):
             return self._pragma(text)
         if re.match(r"^\s*SELECT\s+last_insert_rowid\s*\(\s*\)", text, re.IGNORECASE):
@@ -977,15 +995,6 @@ class PgCompatCursor:
             self.connection._last_changes = 0
             return self
         compiled = self.connection.compile(text, params)
-        try:
-            import legacy_partner_scope as _lps
-            if _lps.is_frozen_legacy_partner_user():
-                _lps.check_db_write_allowed_for_legacy_partner(compiled.sql)
-                compiled.sql = _lps.rewrite_orders_sql_for_legacy_partner(compiled.sql, _code_spans)
-        except PermissionError:
-            raise
-        except Exception:
-            pass
         automatic_returning = False
         primary_key = None
         if compiled.table and not compiled.user_returning:
@@ -1020,6 +1029,7 @@ class PgCompatCursor:
         return self
 
     def executemany(self, sql, seq_of_params):
+        _deny_legacy_bulk()
         self._synthetic = None
         compiled = self.connection.compile(str(sql), ())
         converted = (
@@ -1074,11 +1084,47 @@ class PgCompatCursor:
         return False
 
     def __getattr__(self, name):
+        # psycopg also exposes copy, stream and other execution entry points.
+        if _legacy.is_frozen_legacy_partner_user():
+            raise PermissionError(_legacy.DENIED)
         return getattr(self._raw, name)
+
+
+class _HistorySQLiteCursor(_sqlite3.Cursor):
+    def execute(self, sql, parameters=()):
+        return super().execute(_guard_request_sql(sql, parameters, postgres=False), parameters)
+
+    def executemany(self, sql, seq_of_parameters):
+        _deny_legacy_bulk()
+        return super().executemany(sql, seq_of_parameters)
+
+    def executescript(self, sql_script):
+        _deny_legacy_bulk()
+        return super().executescript(sql_script)
+
+
+class _HistorySQLiteConnection(_sqlite3.Connection):
+    def cursor(self, factory=_HistorySQLiteCursor):
+        if factory is not _HistorySQLiteCursor:
+            _deny_legacy_bulk()
+        return super().cursor(factory)
+
+    def execute(self, sql, parameters=()):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, seq_of_parameters):
+        return self.cursor().executemany(sql, seq_of_parameters)
+
+    def executescript(self, sql_script):
+        return self.cursor().executescript(sql_script)
 
 
 def connect(database=None, timeout=30, *args, **kwargs):
     if not is_postgres_backend() or not _is_legacy_database_path(database):
+        if _legacy.is_frozen_legacy_partner_user():
+            if "factory" in kwargs or len(args) >= 4:
+                raise PermissionError(_legacy.DENIED)
+            kwargs["factory"] = _HistorySQLiteConnection
         return _sqlite3.connect(database, timeout=timeout, *args, **kwargs)
     pool = _pool()
     raw = pool.getconn(timeout=float(timeout))
