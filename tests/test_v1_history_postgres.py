@@ -22,14 +22,15 @@ def seed(conn, password='no-login'):
     raw.execute("""
         INSERT INTO sites(id,url,country,consumer_key,consumer_secret) VALUES
             (61,'https://demo-a.invalid','PL','disabled','disabled'),
-            (62,'https://demo-b.invalid','PL','disabled','disabled');
+            (62,'https://demo-b.invalid','CZ','disabled','disabled');
         INSERT INTO warehouses(id,code,name,country) VALUES
             (61,'PL','demo-legacy','PL'), (62,'CZ-02','demo-other','CZ');
         INSERT INTO partners(id,name,code,currency) VALUES (61,'demo partner','poland_jin','PLN');
         INSERT INTO partner_users(partner_id,user_id) VALUES (61,10),(61,11);
         INSERT INTO oms_warehouse_integrations(warehouse_id,inventory_authority,provider)
             VALUES (61,'manual_partner','internal');
-        INSERT INTO user_country_permissions(user_id,country) VALUES (10,'PL'),(11,'PL'),(18,'PL');
+        INSERT INTO user_country_permissions(user_id,country)
+            VALUES (10,'PL'),(10,'CZ'),(11,'PL'),(11,'CZ'),(18,'CZ'),(18,'HU');
         INSERT INTO legacy_partner_site_grants VALUES
             (10,61,'https://demo-a.invalid',61,'A'), (10,62,'https://demo-b.invalid',61,'B'),
             (11,61,'https://demo-a.invalid',61,'A'), (18,62,'https://demo-b.invalid',61,'B');
@@ -136,3 +137,26 @@ def test_reviewed_summary_never_grants_missing_or_other_site_rows(v1pg, web):
     assert call(web,conn,10,old+'/snapshot-orders').status_code == 404
     conn.execute("UPDATE reconciliation_statements SET total_net_pln=99 WHERE id=61")
     assert call(web,conn,10,old).status_code == 404
+
+
+def test_market_never_substitutes_for_stock_or_an_existing_user_grant(v1pg, web):
+    conn = v1pg
+    # Account 18 has CZ and HU market access but no PL permission. Even
+    # erroneous approval for the PL site cannot give it the PL order.
+    conn.execute("""INSERT INTO legacy_partner_site_grants VALUES
+                    (18,61,'https://demo-a.invalid',61,'synthetic wrong market')""")
+    assert call(web,conn,18,'/api/order/a').status_code==404
+    assert call(web,conn,18,'/api/order/b').status_code==200
+    # Other users with country access cannot inherit this site's frozen list.
+    assert call(web,conn,11,'/api/order/b').status_code==404
+    conn.execute("UPDATE sites SET country='HU' WHERE id=62")
+    assert call(web,conn,18,'/api/order/b').status_code==200
+    assert call(web,conn,10,'/api/order/b').status_code==404
+    conn.execute("UPDATE orders SET warehouse_id=62 WHERE id='b'")
+    assert call(web,conn,18,'/api/order/b').status_code==404
+    conn.execute("UPDATE legacy_partner_order_evidence SET warehouse_id=62 WHERE order_id='b'")
+    assert call(web,conn,18,'/api/order/b').status_code==404
+    conn.execute("INSERT INTO warehouses(id,code,name,country) VALUES(63,'HU','self-stock','HU')")
+    conn.execute("UPDATE orders SET warehouse_id=63 WHERE id='b'")
+    conn.execute("UPDATE legacy_partner_order_evidence SET warehouse_id=63 WHERE order_id='b'")
+    assert call(web,conn,18,'/api/order/b').status_code==404

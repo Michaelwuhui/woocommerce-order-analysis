@@ -111,7 +111,10 @@ JOIN legacy_partner_site_grants g ON g.site_id = e.site_id
     AND g.source = e.source AND g.partner_id = e.partner_id
 JOIN sites s ON s.id = g.site_id AND s.url = g.source
 WHERE g.user_id IN (10, 11, 18)
-  AND s.country = 'PL'
+  -- Market is not warehouse ownership. A CZ or HU storefront can have a
+  -- documented prior PL partner order. Above, only reviewed partner stock
+  -- qualifies, never CZ02, self-owned HU or a conflicting fulfillment.
+  AND s.country IN ('PL','CZ','HU')
   AND (g.user_id = 18 OR EXISTS (SELECT 1 FROM partner_users pu
                                WHERE pu.user_id = g.user_id AND pu.partner_id = g.partner_id))
   AND NOT EXISTS (SELECT 1 FROM user_site_exclusions x
