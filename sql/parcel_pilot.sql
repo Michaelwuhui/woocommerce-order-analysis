@@ -1,0 +1,37 @@
+-- Explicit test-cluster installation only. No process startup migration.
+DO $$
+BEGIN
+  IF current_database() NOT IN ('woo_parcels_test_lab','woo_preview_test_synthetic')
+     OR inet_server_addr() IS DISTINCT FROM '127.0.0.1'::inet THEN
+    RAISE EXCEPTION 'Parcel pilot requires a disposable loopback test database';
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS parcel_review (
+    order_id text PRIMARY KEY REFERENCES orders(id),
+    reason text NOT NULL,
+    observed_version text,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS parcel_plans (
+    order_id text PRIMARY KEY REFERENCES orders(id),
+    site_id bigint NOT NULL REFERENCES sites(id),
+    source_hash text NOT NULL,
+    policy_hash text NOT NULL,
+    assignment_hash text NOT NULL,
+    source_version timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- The immutable promise includes only the destination used by this parcel.
+CREATE TABLE IF NOT EXISTS parcel_choices (
+    ref text PRIMARY KEY REFERENCES oms_shipments(id),
+    order_id text NOT NULL REFERENCES parcel_plans(order_id),
+    shipping_line text NOT NULL,
+    warehouse_id bigint NOT NULL REFERENCES warehouses(id),
+    service text NOT NULL CHECK(service IN ('dpd_home','inpost_home','inpost_locker')),
+    cod_minor bigint NOT NULL CHECK(cod_minor >= 0),
+    promise text NOT NULL,
+    UNIQUE (order_id, shipping_line)
+);
