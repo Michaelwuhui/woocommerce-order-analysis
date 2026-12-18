@@ -53,6 +53,36 @@
 {% endif %}
 </article>
 {% endfor %}
+{% elif section=='operations' %}
+  <p class="notice">北京时间 {{ view.now }}　·　09:15 复核改动　·　14:00–14:20 集中上传　·　15:00 截单　·　次日 10:00 复核运单</p>
+  {% macro review_action(action,token,title) %}
+  {% if review and token %}
+  <details><summary>{{ title }}</summary>
+    <form method="post" class="decision">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="{{ action }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      {% if action=='release' %}<label>申请原因<select name="reason" required><option value="">请选择</option>
+      {% for k,v in view.phases.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>{% endif %}
+      <label>审核凭证编号<input name="reference" required maxlength="96" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" name="confirmed" value="yes" required>已核对原单和凭证</label>
+      <button type="submit">{{ title }}</button>
+    </form>
+  </details>
+  {% endif %}{% endmacro %}
+  {% for r in view.rows %}
+    <article><div class="row"><h2>{{ r.oid }}</h2><b class="pill">{{ r.label }}</b></div>
+    <small>{{ r.owner }}{% if r.age is defined %}　·　距下单 {{ r.age }} 分钟{% endif %}</small>
+    <p class="totals">{{ r.reason }}</p>
+    {% if r.label in ('待分仓','可审核变更') and r.day %}<small>建议核对批次 {{ r.day }}　{{ '当前在上传窗口内' if r.window else '按人工时间表操作' }}</small>{% endif %}
+    {% for p in r.parts %}
+      <div class="row item"><strong>{{ p.service }}</strong><span>{{ p.label }}</span></div>
+      <small>{{ p.reason or '已核出库凭证，待逐包复核' }}{{ ' · 等待承运商首次扫描' if p.scan }}</small>
+      {{ review_action('writeback',p.token,'演练本包回填') }}
+    {% endfor %}
+    {{ review_action('release',r.release,'审核并释放测试预留') }}
+    {% if r.label in ('待分仓','人工复核') %}<a href="{{ url_for('parcel_desk_page',oid=r.oid) }}">打开分仓审核 →</a>{% endif %}
+    </article>
+  {% else %}<p>暂无需要复核的订单。</p>{% endfor %}
 {% elif section=='notice' %}
 <p class="notice">仅预览本站现有负责人群的包裹进度。历史补录保持静默，不会发出消息。</p>
 {% for row in view.rows %}

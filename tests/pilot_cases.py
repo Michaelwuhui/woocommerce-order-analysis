@@ -67,7 +67,9 @@ def setup(c):
             free_min=8000,
             safety={'61': {'501': 1}, '62': {'501': 1}},
         )
-        ctx.desk['sites'][str(site)]['workbench'] = dict(synthetic=True, shop=shop, target=key)
+        ctx.desk['sites'][str(site)]['workbench'] = dict(
+            synthetic=True, shop=shop, target=key, as_of='2026-12-18T02:00:00Z'
+        )
     ctx.app = SimpleNamespace(testing=True, config=dict(WOO_PARCEL_PILOT=ctx.cfg, WOO_PARCEL_DESK=ctx.desk))
     return ctx
 

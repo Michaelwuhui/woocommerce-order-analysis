@@ -16,7 +16,7 @@ from reconciliation_core import dump, rows
 from pilot_checkout import simulate
 
 
-SECTIONS = {'checkout': '结账与可售量', 'notice': '企业微信预览'}
+SECTIONS = {'checkout': '结账与可售量', 'notice': '企业微信预览', 'operations': '异常与回填'}
 STATUS = {
     'reserved': '已预留',
     'partially_shipped': '部分出库',
@@ -122,11 +122,19 @@ def page(ctx, section, query):
     require(not query, 'selection')
     if section == 'notice':
         return notices(ctx)
+    if section == 'operations':
+        from pilot_operations import queue
+
+        return queue(ctx, orders(ctx))
     raise Hold('scope')
 
 
 def submit(ctx, section, view, form):
     require(ctx.review, 'scope')
+    if section == 'operations':
+        from pilot_operations import change
+
+        return change(ctx, view, form, record)
     action = form.get('action')
     token = form.get('token')
     require(
