@@ -156,6 +156,22 @@ def accept_local(ctx, payload):
     return dict(state='preview', ticket=digest(payload), deploy=False, send=False)
 
 
+def validate_workspace(ctx, payload, observed):
+    """Consume an independent worktree observation in the isolated test runner only.
+
+    No caller-provided command, path or test selector can be executed here.
+    """
+    receipt = accept_local(ctx, payload)
+    require(
+        type(observed) is dict
+        and set(observed) == {'repository', 'workspace', 'branch', 'baseline', 'clean'}
+        and observed['clean'] is True
+        and all(observed[k] == payload[k] for k in ('repository', 'workspace', 'branch', 'baseline')),
+        'baseline',
+    )
+    return dict(receipt, baseline=observed['baseline'], operation='test-only', bound=True)
+
+
 def issues(ctx, orders):
     require(coordinator(ctx), 'scope')
     counts = Counter()

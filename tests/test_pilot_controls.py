@@ -151,3 +151,41 @@ def test_handoff_sanitized_and_deduplicated(bench):
     x.opts['handoff'] = False
     with pytest.raises(Hold):
         accept_local(x, r['payload'])
+
+
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('workspace', 'woo-v1'),
+        ('repository', 'other'),
+        ('branch', 'main'),
+        ('baseline', 'a' * 40),
+        ('clean', False),
+        ('clean', 1),
+        ('command', 'deploy'),
+    ],
+)
+def test_bind_workspace_uses_independent_observation(bench, field, value):
+    from pilot_controls import validate_workspace
+
+    x = configure(*bench[:2])
+    payload = work_item(x, 'promise')
+    observed = {k: payload[k] for k in ('workspace', 'repository', 'branch', 'baseline')}
+    observed['clean'] = True
+    ok = validate_workspace(x, payload, observed)
+    assert ok['bound'] and ok['state'] == 'preview' and not ok['send'] and not ok['deploy']
+    observed[field] = value
+    with pytest.raises(Hold):
+        validate_workspace(x, payload, observed)
+
+
+def test_feature_off_still_allows_internal_reconciliation(bench):
+    from pilot_controls import validate_workspace
+
+    x = configure(*bench[:2])
+    payload = work_item(x, 'promise')
+    x.opts['handoff'] = False
+    with pytest.raises(Hold):
+        validate_workspace(x, payload, {})
+    assert page(x, 'checkout', {})['eligible']
+    assert not page(x, 'operations', {})['rows']
