@@ -16,6 +16,8 @@ REASONS = {
     'service': '配送方式、地址或柜号不匹配',
     'address': '收件地址或邮编不完整',
     'locker': '缺少可核实的自提柜编号',
+    'point_unverified': '自提柜未核实或暂停使用',
+    'point_cod': '该自提柜的代收能力或限额不满足要求',
     'charge': '该渠道未确认支持代收',
     'stock': '整单库存不足',
     'cod_limit': '超出代收上限',

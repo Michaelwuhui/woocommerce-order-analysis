@@ -20,7 +20,23 @@ def config(pool='local', cz_pool='cz'):
             'prepaid': ['card'],
             'limits': {
                 '61': {'dpd_home': dict(cap, pools=[pool])},
-                '62': {k: dict(cap, pools=[cz_pool]) for k in ('inpost_home', 'inpost_locker')},
+                '62': {
+                    'inpost_home': dict(cap, pools=[cz_pool]),
+                    'inpost_locker': dict(
+                        cap,
+                        pools=[cz_pool],
+                        points={
+                            'LAB90K': dict(
+                                active=True,
+                                country='PL',
+                                proof='TEST-POINT',
+                                cod=True,
+                                max_cod='500.00',
+                                currency='PLN',
+                            )
+                        },
+                    ),
+                },
             },
         },
     }

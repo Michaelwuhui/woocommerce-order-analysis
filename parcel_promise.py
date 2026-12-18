@@ -201,6 +201,24 @@ def _promises(order, rule, assignments):
         allocated.update(qty)
         service, target = destination(order, line, choice, rule, wid)
         validate_limits(rule, wid, service, assignment, collection)
+        if service == 'inpost_locker':
+            # A warehouse-level channel is insufficient. Check the precise pickup point.
+            points = rule['packages']['limits'][str(wid)][service].get('points', {})
+            point = points.get(target['locker_code'])
+            require(
+                isinstance(point, dict)
+                and point.get('active') is True
+                and point.get('country') == 'PL'
+                and clean(point.get('proof')),
+                'point_unverified',
+            )
+            if collection:
+                require(
+                    point.get('cod') is True
+                    and point.get('currency') == 'PLN'
+                    and collection <= minor(point.get('max_cod')),
+                    'point_cod',
+                )
         parcels.append(
             dict(
                 ref=f"LAB-{order['id']}-{key}",

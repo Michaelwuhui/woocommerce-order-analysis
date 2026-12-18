@@ -13,6 +13,11 @@ article > small { margin-top:9px; }
   .choices { grid-template-columns:1fr; gap:9px; }
   .item,.row { flex-wrap:wrap; gap:8px; }
   .item input[type=number] { width:64px; }
+  label.item { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  label.item input[type=number] { grid-area:1 / 2 / span 2 / 3; }
+  label.item span { margin:0; text-align:left; }
+  .validate input:not([type=checkbox]), .validate select { max-width:100%; }
+  .validate label { min-width:0; }
   .item span { font-size:13px; }
   .validate { flex-direction:column; }
   .validate button { width:100%; }

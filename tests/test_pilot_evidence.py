@@ -97,3 +97,52 @@ def test_partial_collect_keeps_known_facts(bench):
     x.opts['care'][oid]['receipts'][b]['paid'] = 8000
     info = page(x, 'care', {})['rows'][0]['parcels'][1]
     assert '差异' in info['exception'] and info['money']['paid'] == '80.00'
+
+
+@pytest.mark.parametrize('missing', ['unknown', 'inactive', 'country', 'proof', 'cod', 'currency', 'cap'])
+def test_point_capability_checked_even_with_warehouse_cod(bench, missing):
+    from parcel_seed import place
+    from parcel_store import reserve
+
+    c, ctx, x = bench
+    before = quote(x)['lock:4']
+    assert before['allowed']
+
+    def restrict(r):
+        points = r['packages']['limits']['62']['inpost_locker']['points']
+        point = points['LAB90K']
+        if missing == 'unknown':
+            points.clear()
+        if missing == 'inactive':
+            point['active'] = False
+        if missing == 'country':
+            point['country'] = 'CZ'
+        if missing == 'proof':
+            point['proof'] = ''
+        if missing == 'cod':
+            point['cod'] = False
+        if missing == 'currency':
+            point['currency'] = 'EUR'
+        if missing == 'cap':
+            point['max_cod'] = '10.00'
+
+    restrict(x.rule)
+    assert 'token' not in quote(x)['lock:4']
+    assert quote(x)['door:2']['allowed']
+    with pytest.raises(Hold):
+        submit(x, 'checkout', page(x, 'checkout', {}), body('checkout', before['token']))
+    assert quote(x, payment='card')['lock:4']['allowed'] == (missing in ['cod', 'currency', 'cap'])
+    args = place(c, ctx, mode='locker')
+    restrict(args[1])
+    assert reserve(c, *args)['status'] == 'hold'
+    assert not c.execute('SELECT 1 FROM inv_stock WHERE reserved>0').fetchone()
+
+
+def test_locker_limit_inclusive_and_rechecked_before_release(bench):
+    c, ctx, x = bench
+    point = x.rule['packages']['limits']['62']['inpost_locker']['points']['LAB90K']
+    point['max_cod'] = '25.79'
+    assert quote(x)['lock:4']['allowed']
+    point['max_cod'] = '25.78'
+    assert not quote(x)['lock:4']['allowed']
+    assert quote(x, payment='card')['lock:4']['allowed']
