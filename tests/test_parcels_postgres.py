@@ -218,3 +218,197 @@ def test_two_parcels_same_warehouse_share_native_fulfillment(db, ctx):
     assert scalar(db, 'SELECT count(*) FROM parcel_choices WHERE order_id=?', (oid,)) == 2
     assert inventory(db)[1] == (62, 10, 2, 10, 2)
     assert release(db, oid, rule) == 'cancelled'
+
+
+def receipt(ctx, ref, **kw):
+    cz = ref.endswith('-32')
+    fields = dict(
+        account='lab-account' if cz else 'local-dpd',
+        warehouse='CZ02' if cz else '61',
+        pool=ctx.cz if cz else ctx.pool,
+        order_id=ref[4:].rsplit('-', 1)[0],
+        reference=ref,
+        service='inpost_locker' if cz else 'dpd_home',
+        receipt='R-' + ref,
+        evidence='receipt-proof',
+        currency='PLN',
+        cod='130.00' if cz else '110.01',
+        revision=1,
+        accepted_at='2026-12-17T07:00:00Z',
+        status='accepted',
+    )
+    fields.update(kw)
+    return fields
+
+
+def dispatch(e, **kw):
+    return dict(
+        dict(
+            e,
+            status='shipped',
+            revision=2,
+            tracking='T-' + e['reference'],
+            dispatch_proof='scan-' + e['reference'],
+            dispatched_at='2026-12-17T09:30:00Z',
+        ),
+        **kw
+    )
+
+
+def sandbox(event, code=200):
+    from flask import Flask
+
+    server = Flask(__name__)
+    server.testing = True
+
+    @server.get('/mock/cz02/receipts/<ref>')
+    def lookup(ref):
+        if code == 'timeout':
+            raise TimeoutError('TEST')
+        return dict(ok=True, data=event), code
+
+    return server.test_client()
+
+
+def check(c, args, event, code=200):
+    from datetime import datetime, timezone
+    from parcel_receipts import poll_cz02, observe
+
+    now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    oid, rule = args[:2]
+    ref = event['reference']
+    if ref.endswith('-32'):
+        return poll_cz02(c, sandbox(event, code), oid, ref, rule, now=now)
+    return observe(c, oid, ref, rule, event, now=now)
+
+
+def test_receipt_contract_partial_dispatch_delivery_and_return_are_not_payment(db, ctx):
+    args = place(db, ctx)
+    a, b = reserve(db, *args)['refs']
+    e = receipt(ctx, b)
+    assert check(db, args, e) == dict(status='reserved', planned_day='2026-12-17')
+    assert inventory(db)[1] == (62, 10, 1, 10, 1)
+    with pytest.raises(Hold):
+        release(db, *args[:2])
+    assert check(db, args, dispatch(e))['status'] == 'partially_shipped'
+    assert check(db, args, e)['status'] == 'stale'
+    assert check(db, args, dispatch(e))['status'] == 'repeat'
+    assert inventory(db) == [(61, 10, 1, 10, 1), (62, 9, 0, 9, 0)]
+    assert check(db, args, dispatch(receipt(ctx, a)))['status'] == 'shipped'
+    assert check(db, args, dispatch(e, status='delivered', revision=3))['status'] == 'shipped'
+    assert check(db, args, dispatch(receipt(ctx, a), status='delivered', revision=3))['status'] == 'delivered'
+    assert check(db, args, dispatch(e, status='returned', revision=4))['status'] == 'exception'
+    assert inventory(db) == [(61, 9, 0, 9, 0), (62, 9, 0, 9, 0)]
+    assert scalar(db, 'SELECT count(*) FROM rec_entries') == 0
+    assert (
+        scalar(
+            db, "SELECT count(*) FROM inv_movements WHERE order_id=? AND movement_type='sale_out'", (args[0],)
+        )
+        == 2
+    )
+    assert scalar(db, 'SELECT status FROM orders WHERE id=?', (args[0],)) == 'processing'
+
+
+@pytest.mark.parametrize('code', ['timeout', 301, 404, 503])
+def test_timeout_freezes_both_exports_then_read_only_query_recovers(db, ctx, code):
+    args = place(db, ctx)
+    a, b = reserve(db, *args)['refs']
+    e = receipt(ctx, b, accepted_at='2026-12-17T15:00:01+08:00')
+    assert check(db, args, e, code) == dict(status='hold', reason='unavailable')
+    with pytest.raises(Hold, match='unknown'):
+        release(db, *args[:2])
+    assert check(db, args, e) == dict(status='reserved', planned_day='2026-12-18')
+    assert scalar(db, 'SELECT count(*) FROM parcel_checks') == 0
+
+
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('order_id', '2-8001'),
+        ('account', 'other'),
+        ('warehouse', 'HU01'),
+        ('pool', 'other'),
+        ('service', 'inpost_home'),
+        ('cod', '130.01'),
+        ('currency', 'EUR'),
+        ('accepted_at', '2026-12-17T15:00:00'),
+        ('accepted_at', '2030-12-17T15:00:00Z'),
+        ('revision', True),
+        ('status', 'paid'),
+        ('dispatch_proof', ''),
+        ('tracking', None),
+        ('evidence', ''),
+        ('dispatched_at', '2026-12-16T15:00:00Z'),
+    ],
+)
+def test_ambiguous_receipt_no_deduction(db, ctx, field, value):
+    args = place(db, ctx)
+    _, b = reserve(db, *args)['refs']
+    assert check(db, args, dispatch(receipt(ctx, b), **{field: value}))['status'] == 'hold'
+    assert inventory(db)[1] == (62, 10, 1, 10, 1)
+    with pytest.raises(Hold):
+        release(db, *args[:2])
+
+
+@pytest.mark.parametrize(
+    'bad', ['same_version', 'new_tracking', 'new_receipt', 'earlier_state', 'other_proof']
+)
+def test_receipts_cannot_rebind_or_rewind(db, ctx, bad):
+    args = place(db, ctx)
+    _, b = reserve(db, *args)['refs']
+    e = dispatch(receipt(ctx, b))
+    assert check(db, args, e)['status'] == 'partially_shipped'
+    change = dict(
+        same_version={'evidence': 'changed', 'revision': 2},
+        new_tracking={'tracking': 'NEW'},
+        new_receipt={'receipt': 'OTHER'},
+        earlier_state={'status': 'accepted', 'dispatched_at': None, 'dispatch_proof': None},
+        other_proof={'dispatch_proof': 'CHANGED'},
+    )[bad]
+    assert check(db, args, dict(dict(e, revision=3), **change))['status'] == 'hold'
+    assert inventory(db)[1] == (62, 9, 0, 9, 0)
+    assert scalar(db, 'SELECT status FROM oms_shipments WHERE id=?', (b,)) == 'shipped'
+
+
+def test_shared_receipt_or_tracking_is_quarantined(db, ctx):
+    a = place(db, ctx)
+    b = place(db, ctx, 8002)
+    d = place(db, ctx, 8003)
+    events = [dispatch(receipt(ctx, reserve(db, *args)['refs'][1])) for args in (a, b, d)]
+    assert check(db, a, events[0])['status'] == 'partially_shipped'
+    assert check(db, b, dict(events[1], receipt=events[0]['receipt']))['reason'] == 'duplicate'
+    assert check(db, d, dict(events[2], tracking=events[0]['tracking']))['reason'] == 'duplicate'
+    assert inventory(db)[1] == (62, 9, 2, 9, 2)
+
+
+def test_cz02_inpost_home_and_concurrent_dispatch_debit_once(db, ctx):
+    args = place(db, ctx, 8205, mode='home', date_created_gmt='2026-11-01T00:00:00')
+    (ref,) = reserve(db, *args)['refs']
+    db.commit()
+    event = dispatch(
+        receipt(
+            ctx,
+            ref,
+            account='lab-account',
+            warehouse='CZ02',
+            pool=ctx.cz,
+            service='inpost_home',
+            cod='240.01',
+        )
+    )
+    from parcel_receipts import poll_cz02
+    from datetime import datetime, timezone
+
+    def poll(c):
+        return poll_cz02(
+            c, sandbox(event), args[0], ref, args[1], now=datetime(2026, 12, 18, tzinfo=timezone.utc)
+        )['status']
+
+    assert sorted(race(*([poll] * 5))) == ['repeat'] * 4 + ['shipped']
+    assert inventory(db)[1] == (62, 9, 0, 9, 0)
+    assert (
+        scalar(
+            db, "SELECT count(*) FROM inv_movements WHERE order_id=? AND movement_type='sale_out'", (args[0],)
+        )
+        == 1
+    )

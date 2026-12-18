@@ -36,3 +36,27 @@ CREATE TABLE IF NOT EXISTS parcel_choices (
     promise text NOT NULL,
     UNIQUE (order_id, shipping_line)
 );
+
+CREATE TABLE IF NOT EXISTS parcel_receipt_heads (
+    ref text PRIMARY KEY REFERENCES parcel_choices(ref),
+    account_key text NOT NULL,
+    receipt_key text NOT NULL,
+    accepted_at timestamptz NOT NULL,
+    planned_day date,
+    UNIQUE (account_key, receipt_key)
+);
+
+CREATE TABLE IF NOT EXISTS parcel_observations (
+    ref text NOT NULL REFERENCES parcel_receipt_heads(ref),
+    revision bigint NOT NULL CHECK (revision > 0),
+    evidence text NOT NULL,
+    body_hash text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (ref, revision)
+);
+
+CREATE TABLE IF NOT EXISTS parcel_checks (
+    ref text PRIMARY KEY REFERENCES parcel_choices(ref),
+    reason text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);

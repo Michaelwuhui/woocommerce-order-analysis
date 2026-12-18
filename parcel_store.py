@@ -230,7 +230,7 @@ def reserve(conn, oid, rule, assignments):
         return note(conn, oid, 'batch_or_contract', order)
 
 
-def packages(conn, oid, order, rule):
+def packages(conn, oid, order, rule, *, reconciling=False):
     frozen = conn.execute('SELECT * FROM parcel_plans WHERE order_id=?', (oid,)).fetchone()
     require(
         frozen
@@ -240,6 +240,15 @@ def packages(conn, oid, order, rule):
     )
     require(not prior_activity(conn, oid), 'prior_activity')
     require(not conn.execute('SELECT 1 FROM parcel_review WHERE order_id=?', (oid,)).fetchone(), 'review')
+    if not reconciling:
+        require(
+            not conn.execute(
+                """SELECT 1 FROM parcel_choices p JOIN parcel_checks r ON p.ref=r.ref
+                       WHERE p.order_id=?""",
+                (oid,),
+            ).fetchone(),
+            'unknown',
+        )
     current = rows(
         conn,
         """SELECT p.promise,p.ref,p.warehouse_id,p.cod_minor,p.service,s.status,s.tracking_number,s.fulfillment_id
