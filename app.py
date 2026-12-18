@@ -17705,8 +17705,10 @@ def shipping_review_page():
             if app.config.get('WOO_PARCEL_DESK'):
                 from parcel_desk import links
                 review['desk_sites'] = links(app, conn, current_user, review['sites'])
+                from pilot_controls import ceiling
                 review['workbench_sites'] = [s for s in review['desk_sites']
-                    if app.config['WOO_PARCEL_DESK']['sites'][str(s)].get('workbench')]
+                    if app.config['WOO_PARCEL_DESK']['sites'][str(s)].get('workbench', {}).get('synthetic') is True
+                    and ceiling(conn, s, current_user.id)[0] != 'off']
     except PermissionError:
         return private('无核对权限', 403)
     except BadFilter as error:

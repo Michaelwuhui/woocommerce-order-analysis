@@ -49,10 +49,36 @@
 {% if offer.allowed %}
 <div class="totals"><small>商品 {{ offer.cost.goods }}　优惠 −{{ offer.cost.discount }}　税费 +{{ offer.cost.tax }}　运费 +{{ offer.cost.fee }}</small>
 <strong>合计 {{ offer.cost.due }} PLN　·　代收 {{ offer.cost.cod }} PLN</strong></div>
-{{ confirm(offer.token,'复核并保存模拟承诺') }}
+<small>仅保存本次计算结果。修改数量、配送或付款选项后，请先重算。</small>
+{{ confirm(offer.token,'核对并保存 ' ~ (view.products|sum(attribute='qty')) ~ ' 件 · ' ~ offer.cost.due ~ ' PLN') }}
 {% endif %}
 </article>
 {% endfor %}
+{% elif section=='limits' %}
+<p class="notice">仅调整本站演练页面。恢复时重新核验账号现有权限。历史只读账号 {{ view.protected | join('、') }} 不参与调整。</p>
+{% for p in view.people %}
+<article>
+<div class="row"><h2>内部测试账号 {{ p.uid }}</h2><b class="pill">{{ p.current }}</b></div>
+<p>{{ '可复核' if p.review else '不可复核' }}</p>
+<form method="post" class="validate">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ p.key }}">
+<input type="hidden" name="action" value="limits">
+<label>调整后 <select name="choice" required><option value="">请选择</option>{% for code,name in view.modes.items() if name!=p.current %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select></label>
+<label>内部凭证号 <input name="reference" required maxlength="96" placeholder="测试凭证"></label>
+<label class="check"><input type="checkbox" name="confirmed" value="yes" required>已复核影响范围</label>
+<button type="submit">保存演练权限</button></form></article>
+{% else %}<p>本站没有可调整的测试账号。</p>{% endfor %}
+<h2>最近调整</h2>
+{% for r in view.history %}<article><p>账号 {{ r.subject }}　{{ r.old }} → {{ r.new }}</p>
+<small>{{ r.at }}　经办人 {{ r.actor }}　凭证 {{ r.proof }}</small></article>{% else %}<p>暂无记录</p>{% endfor %}
+{% elif section=='handoff' %}
+<p class="notice">只留存当前代码版本的测试任务，不包含订单号、客户、网址、金额或站点信息。不会启动 Orca 工位或调用 OpenBot。</p>
+{% for r in view.rows %}<article>
+<div class="row"><h2>{{ r.label }}</h2><b class="pill">{{ r.count }} 笔</b></div>
+<p>仓库 {{ r.payload.repository }}　工作区 {{ r.payload.workspace }}</p>
+<small>样本基线 {{ r.payload.baseline[:8] }}　·　仅测试　·　{{ '可预演' if r.token else '已留样' }}</small>
+{{ confirm(r.token,'保存脱敏任务样例') }}</article>
+{% else %}<p>目前没有待复核分类。</p>{% endfor %}
 {% elif section=='care' %}
 <p class="notice">按独立出库凭证追到原批次。金额以 PLN 计，缺凭证的项目保留待核。补发、退款只登记申请，不记账。</p>
 {% for r in view.rows %}

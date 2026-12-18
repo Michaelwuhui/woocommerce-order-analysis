@@ -1,7 +1,6 @@
 """Site-scoped, synthetic checkout. Prices are integer grosz, stock is never published."""
 
 from collections import Counter
-from datetime import datetime, timezone
 
 from parcel_allocation import REASONS
 from parcel_inventory import batch_report, mapped_lines

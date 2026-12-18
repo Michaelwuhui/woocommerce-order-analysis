@@ -14,6 +14,7 @@ from parcel_promise import Hold, digest, require
 from parcel_recovery import operator, snapshot
 from reconciliation_core import dump, rows
 from pilot_checkout import simulate
+from pilot_controls import admin, ceiling, controls, issues, restrict, handoff, coordinator
 
 
 SECTIONS = {
@@ -21,6 +22,8 @@ SECTIONS = {
     'notice': '企业微信预览',
     'operations': '异常与回填',
     'care': '售后与成本',
+    'limits': '权限与回退',
+    'handoff': '研发任务预演',
 }
 STATUS = {
     'reserved': '已预留',
@@ -41,6 +44,8 @@ def context(app, c, user, site):
     cfg = snapshot(desk, site)
     opts = cfg.get('workbench')
     require(isinstance(opts, dict) and opts.get('synthetic') is True, 'scope')
+    mode, _ = ceiling(c, site, user.id)
+    require(mode != 'off', 'scope')
     return SimpleNamespace(
         c=c,
         user=user,
@@ -51,7 +56,7 @@ def context(app, c, user, site):
         stores=stores,
         cfg=cfg,
         opts=opts,
-        review=operator(c, user, rule, stores),
+        review=mode == 'native' and operator(c, user, rule, stores),
     )
 
 
@@ -125,6 +130,11 @@ def page(ctx, section, query):
                 offer['token'] = digest([ctx.user.id, offer['version'], offer['rate']])
         return view
     require(not query, 'selection')
+    if section == 'limits':
+        return controls(ctx)
+    if section == 'handoff':
+        require(coordinator(ctx), 'scope')
+        return issues(ctx, orders(ctx))
     if section == 'care':
         from pilot_care import finance, care_page
 
@@ -141,6 +151,10 @@ def page(ctx, section, query):
 
 def submit(ctx, section, view, form):
     require(ctx.review, 'scope')
+    if section == 'limits':
+        return restrict(ctx, view, form, record)
+    if section == 'handoff':
+        return handoff(ctx, view, form, record)
     if section == 'care':
         from pilot_care import decide
 
@@ -205,12 +219,14 @@ def response(app, c, user, site, section):
             session.setdefault('parcel_desk_csrf', secrets.token_urlsafe(32))
         from pilot_care import finance
 
+        visible = {'care': finance(ctx), 'limits': admin(ctx), 'handoff': coordinator(ctx)}
+
         return make_response(
             render_template(
                 'pilot_workbench.html',
                 site=site,
                 section=section,
-                sections={k: v for k, v in SECTIONS.items() if k != 'care' or finance(ctx)},
+                sections={k: v for k, v in SECTIONS.items() if visible.get(k, True)},
                 view=data,
                 review=ctx.review,
                 csrf=session.get('parcel_desk_csrf', ''),
