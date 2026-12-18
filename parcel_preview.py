@@ -106,6 +106,8 @@ def preview(conn, user, config, oid):
         (oid, oid),
     ).fetchone()
     if issue:
+        if submission and (submission['result'] == 'verified' or issue[0] == 'tracking'):
+            submission['attention'] = '运单待复核' if issue[0] == 'tracking' else '回执待复核'
         reason = {
             'mapping': '商品与仓库的库存编号待核实',
             'ownership': '货权或合同待核实',
@@ -121,7 +123,7 @@ def preview(conn, user, config, oid):
             'cross_capability': '跨仓代收能力未获仓库确认',
             'manual_upload': '已有仓库记录，请查原客户参考号，暂停重复上传',
             'priority': '有多个可行货盘，优先顺序待确认',
-            'tracking': '运单有变化，需核实原始参考号与最新凭证',
+            'tracking': '运单有变化，请核对原单号和新运单',
             'cz02_pending': '仓库提交已锁定，按原参考号核对受理结果',
             'outcome_unknown': '仓库处理结果未知，只查原单，暂停重发',
             'provider_error': '仓库返回异常，请核实原参考号和仓库记录',

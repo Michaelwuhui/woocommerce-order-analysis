@@ -134,6 +134,9 @@ def test_unknown_after_timeout_can_only_lookup_same_reference(db, ctx):
     assert sum(path == INVOICE for path, _ in remote.calls) == 1
     remote.status('ONE9202', pick='NEW9202')
     assert pilot.refresh(*order) == dict(status='hold', reason='tracking')
+    held = preview(db, order[0], ctx.cfg, order[1])
+    assert held['submission']['attention'] == '运单待复核'
+    assert held['status'] == 'hold' and not held['parcels']
     assert scalar(db, 'SELECT tracking_number FROM oms_shipments WHERE id=?', (order[-1],)) == 'TR9202'
 
 

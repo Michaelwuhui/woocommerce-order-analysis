@@ -4,7 +4,7 @@ main {width:min(836px,94%); margin:30px auto 60px; font-variant-numeric:tabular-
 header,.row,.summary {display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap}
 header {margin-bottom:18px}
 header span,b {font-size:13px; padding:4px 11px; border-radius:10px; color:#136150; background:#e4f6ee}
-header span {color:#85580d; background:#ffefd1}
+header span,b.attention {color:#85580d; background:#ffefd1}
 .summary,article {border-radius:16px; padding:22px 26px; margin-bottom:16px}
 .summary {background:#15344c; color:white}
 .summary small {color:#c0d4e1}
