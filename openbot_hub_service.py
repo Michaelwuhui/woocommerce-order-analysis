@@ -1431,55 +1431,118 @@ def admin_update_tenant_permissions(admin_username: str, tenant_id: int, data: d
 
 # ======================== 免 SSH 受控网关核心执行层（/api/openbot/v1/*） ========================
 
-def _assert_order_in_tenant_scope(cur, tenant: dict[str, Any], order_ref: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """严格校验订单归属当前租户白名单站点，返回 (order_row, site_row)。"""
-    bound_domains = tenant["bound_domains"]
-    if not bound_domains:
-        raise HubServiceError("当前账号尚未在 cfworks.vip 绑定任何负责站点", 403, "no_bound_sites")
 
-    q = str(order_ref or "").strip().lstrip("#")
-    if not q:
-        raise HubServiceError("请提供订单号（如 39-2664 或纯订单号）", 400)
+def _order_scope(cur, tenant):
+    """Recheck the existing tenant and the exact site IDs for OMS data on each use."""
+    from legacy_partner_scope import frozen_user_id
 
+    uid = tenant.get("user_id")
+    if type(uid) is not int or frozen_user_id(uid):
+        raise HubServiceError("当前身份没有订单网关权限", 403, "order_access_denied")
     cur.execute(
         """
-        SELECT o.*
-        FROM orders o
-        WHERE o.id = %s OR o.number = %s
-        ORDER BY o.date_created DESC LIMIT 10
+        SELECT u.username, u.name, t.subscribe_shared_stock
+        FROM openbot_tenants t JOIN users u ON u.id = t.user_id
+        WHERE t.id = %s AND t.user_id = %s AND t.enabled
+          AND (u.username = 'admin' OR u.can_use_openbot)
+          AND NOT EXISTS (SELECT 1 FROM partner_users pu WHERE pu.user_id=u.id)
         """,
-        (q, q),
+        (tenant["id"], uid),
     )
-    candidates = [dict(r) for r in cur.fetchall()]
-    if not candidates:
-        raise HubServiceError(f"未找到订单 {order_ref}", 404, "order_not_found")
+    who = cur.fetchone()
+    if not who:
+        raise HubServiceError("请核对订单查询授权", 403, "order_access_denied")
+    name = (who["name"] or "").strip()
+    cur.execute(
+        """
+        SELECT ts.site_id, ts.domain, s.url
+        FROM openbot_tenant_sites ts JOIN sites s ON s.id=ts.site_id
+        WHERE ts.tenant_id = %s AND s.api_status IS DISTINCT FROM 'archived'
+          AND NOT EXISTS (SELECT 1 FROM user_site_exclusions x WHERE x.user_id=%s AND x.site_id=s.id)
+          AND (%s OR (%s <> '' AND TRIM(s.manager)=%s)
+               OR EXISTS (SELECT 1 FROM user_site_permissions p WHERE p.user_id=%s AND p.site_id=s.id))
+        """,
+        (tenant["id"], uid, who["username"] == "admin", name, name, uid),
+    )
+    bound = {(s["site_id"], s["domain"]) for s in tenant.get("bound_sites", ())}
+    allowed = {}
+    for row in cur.fetchall():
+        domain = row["domain"]
+        if (
+            (row["site_id"], domain) in bound
+            and domain in tenant["bound_domains"]
+            and domain
+            and domain == normalize_domain(row["url"])
+        ):
+            allowed[domain] = row["site_id"]
+    return allowed, bool(who["subscribe_shared_stock"] and tenant.get("subscribe_shared_stock"))
 
-    scoped = [o for o in candidates if normalize_domain(o.get("source") or "") in bound_domains]
-    if not scoped:
-        raise HubServiceError("目标订单不属于您绑定的站点白名单，已物理拦截（R002）", 403, "site_scope_violation")
-    if len(scoped) > 1:
-        ids = [o["id"] for o in scoped[:5]]
-        raise HubServiceError(f"匹配到多个站点的同编号订单，请传入完整复合订单ID（如 {ids[0]}）", 409, "ambiguous_order_id")
 
-    order = scoped[0]
-    cur.execute("SELECT * FROM sites WHERE url = %s", (order["source"],))
+def _assert_order_in_tenant_scope(
+    cur, tenant: dict[str, Any], order_ref: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    sites, _ = _order_scope(cur, tenant)
+    if not sites:
+        raise HubServiceError("暂无可用的订单站点", 403, "no_bound_sites")
+    q = str(order_ref or "").strip().lstrip("#")
+    if not q:
+        raise HubServiceError("请提供订单号", 400)
+    cur.execute(
+        """
+        SELECT o.* FROM orders o JOIN sites s ON s.url=o.source AND s.id=ANY(%s)
+            AND o.id=s.id::text||'-'||o.woo_id::text
+        WHERE o.id=%s OR o.number=%s ORDER BY o.date_created DESC LIMIT 2
+        """,
+        (list(sites.values()), q, q),
+    )
+    matches = cur.fetchall()
+    if not matches:
+        raise HubServiceError("未找到订单", 404, "order_not_found")
+    if len(matches) != 1:
+        raise HubServiceError("匹配到多个站点，请传入完整复合订单 ID", 409, "ambiguous_order_id")
+    order = dict(matches[0])
+    cur.execute(
+        "SELECT * FROM sites WHERE id=%s AND url=%s",
+        (sites.get(normalize_domain(order["source"])), order["source"]),
+    )
     site = cur.fetchone()
     if not site:
         raise HubServiceError("订单所属站点配置不存在", 404, "site_not_found")
     return order, dict(site)
 
 
+# Restrict acknowledgements and delivery to the same visible records. Shared stock
+# has no order site and is separately opt-in. Never promote unscoped order events.
+_EVENT_SCOPE = """
+    tenant_id = %s AND jsonb_typeof(payload_json)='object' AND (
+        (site_domain = ANY(%s)
+         AND COALESCE(payload_json->>'site_domain',site_domain)=site_domain
+         AND EXISTS (
+             SELECT 1 FROM openbot_tenant_sites b
+             WHERE b.tenant_id=openbot_cfworks_outbox.tenant_id
+               AND b.domain=openbot_cfworks_outbox.site_domain
+               AND COALESCE(payload_json->>'site_id',b.site_id::text)=b.site_id::text
+               AND (COALESCE(payload_json->>'order_id','') !~ '^[0-9]+-'
+                    OR split_part(payload_json->>'order_id','-',1)=b.site_id::text)
+         ))
+        OR (%s AND kind='stock.changed' AND site_domain=''
+            AND NOT (payload_json ?| ARRAY['order_id','order','orders','customer','billing','shipping','site_id','site_domain']))
+    )
+"""
+
+
 def gateway_cfworks_pull(tenant: dict[str, Any], limit: int = 50) -> dict[str, Any]:
     lim = max(1, min(int(limit or 50), 100))
     with pg_conn() as conn, conn.cursor() as cur:
+        sites, shared = _order_scope(cur, tenant)
         cur.execute(
-            """
+            f"""
             SELECT event_id, kind, site_domain, payload_json, created_at
             FROM openbot_cfworks_outbox
-            WHERE tenant_id = %s AND acked = FALSE
-            ORDER BY created_at ASC LIMIT %s
+            WHERE {_EVENT_SCOPE} AND acked = FALSE
+            ORDER BY created_at ASC, id ASC LIMIT %s
             """,
-            (tenant["id"], lim),
+            (tenant["id"], list(sites), shared, lim),
         )
         rows = cur.fetchall()
     events = [
@@ -1503,40 +1566,40 @@ def gateway_cfworks_pull(tenant: dict[str, Any], limit: int = 50) -> dict[str, A
     }
 
 
-def gateway_cfworks_ack(tenant: dict[str, Any], *, ack_all: bool = False, up_to_id: str = "", event_ids: list[str] | None = None) -> dict[str, Any]:
+def gateway_cfworks_ack(
+    tenant: dict[str, Any], *, ack_all: bool = False, up_to_id: str = "", event_ids: list[str] | None = None
+) -> dict[str, Any]:
     with pg_conn() as conn, conn.cursor() as cur:
-        if ack_all:
-            cur.execute("UPDATE openbot_cfworks_outbox SET acked = TRUE WHERE tenant_id = %s AND acked = FALSE", (tenant["id"],))
-            cnt = cur.rowcount
-        elif up_to_id:
-            cur.execute("SELECT created_at FROM openbot_cfworks_outbox WHERE tenant_id = %s AND event_id = %s", (tenant["id"], up_to_id))
-            ref = cur.fetchone()
-            if ref:
+        sites, shared = _order_scope(cur, tenant)
+        params = [tenant["id"], list(sites), shared]
+        where = ""
+        if not ack_all:
+            if up_to_id:
                 cur.execute(
-                    "UPDATE openbot_cfworks_outbox SET acked = TRUE WHERE tenant_id = %s AND acked = FALSE AND created_at <= %s",
-                    (tenant["id"], ref["created_at"]),
+                    f"SELECT created_at,id FROM openbot_cfworks_outbox WHERE {_EVENT_SCOPE} AND event_id=%s",
+                    [*params, up_to_id],
                 )
+                ref = cur.fetchone()
+                if not ref:
+                    return {"ok": True, "acked_count": 0}
+                where = " AND (created_at,id) <= (%s,%s)"
+                params.extend([ref["created_at"], ref["id"]])
+            elif event_ids:
+                where = " AND event_id=ANY(%s)"
+                params.append([str(x).strip() for x in event_ids if str(x).strip()])
             else:
-                cur.execute(
-                    "UPDATE openbot_cfworks_outbox SET acked = TRUE WHERE tenant_id = %s AND event_id = %s",
-                    (tenant["id"], up_to_id),
-                )
-            cnt = cur.rowcount
-        elif event_ids:
-            cur.execute(
-                "UPDATE openbot_cfworks_outbox SET acked = TRUE WHERE tenant_id = %s AND event_id = ANY(%s)",
-                (tenant["id"], [str(x).strip() for x in event_ids if str(x).strip()]),
-            )
-            cnt = cur.rowcount
-        else:
-            raise HubServiceError("请提供 ack_all、up_to_id 或 event_ids", 400)
+                raise HubServiceError("请提供 ack_all、up_to_id 或 event_ids", 400)
+        cur.execute(
+            f"UPDATE openbot_cfworks_outbox SET acked=TRUE WHERE {_EVENT_SCOPE} AND NOT acked" + where,
+            params,
+        )
+        cnt = cur.rowcount
         conn.commit()
     return {"ok": True, "acked_count": cnt}
 
 
 def gateway_orders_query(tenant: dict[str, Any], q: str, limit: int = 15) -> dict[str, Any]:
-    bound = sorted(tenant["bound_domains"])
-    if not bound:
+    if not tenant["bound_domains"]:
         return {"ok": True, "count": 0, "orders": [], "warning": "尚未绑定负责站点"}
     term = str(q or "").strip().lstrip("#")
     if not term:
@@ -1546,23 +1609,26 @@ def gateway_orders_query(tenant: dict[str, Any], q: str, limit: int = 15) -> dic
     lim = max(1, min(int(limit or 15), 30))
 
     with pg_conn() as conn, conn.cursor() as cur:
+        sites, _ = _order_scope(cur, tenant)
+        if not sites:
+            return {"ok": True, "count": 0, "orders": [], "warning": "暂无已授权的负责站点"}
         cur.execute(
             """
             SELECT o.id, o.number, o.source, o.status, o.total, o.currency,
                    o.payment_method, o.payment_method_title, o.customer_note,
                    o.billing, o.shipping, o.line_items, o.date_created,
-                   o.tracking_number, o.is_undelivered
-            FROM orders o
-            WHERE LOWER(REGEXP_REPLACE(REGEXP_REPLACE(COALESCE(o.source, ''), '^https?://(www\\.)?', ''), '/.*$', '')) = ANY(%s)
-              AND (
+                   o.is_undelivered
+            FROM orders o JOIN sites s ON s.url=o.source AND s.id=ANY(%s)
+              AND o.id=s.id::text||'-'||o.woo_id::text
+            WHERE (
                   o.id = %s
                   OR o.number = %s
-                  OR LOWER(COALESCE(o.billing::jsonb->>'email', '')) = LOWER(%s)
-                  OR (%s != '' AND REGEXP_REPLACE(COALESCE(o.billing::jsonb->>'phone', ''), '[^0-9]', '', 'g') LIKE %s)
+                  OR LOWER(COALESCE((CASE WHEN pg_input_is_valid(o.billing,'jsonb') THEN o.billing::jsonb END)->>'email', '')) = LOWER(%s)
+                  OR (%s != '' AND REGEXP_REPLACE(COALESCE((CASE WHEN pg_input_is_valid(o.billing,'jsonb') THEN o.billing::jsonb END)->>'phone', ''), '[^0-9]', '', 'g') LIKE %s)
               )
             ORDER BY o.date_created DESC LIMIT %s
             """,
-            (bound, term, term, term, tail9, tail9, lim),
+            (list(sites.values()), term, term, term, tail9, tail9, lim),
         )
         rows = [dict(r) for r in cur.fetchall()]
         order_ids = [r["id"] for r in rows]
@@ -1584,10 +1650,12 @@ def gateway_orders_query(tenant: dict[str, Any], q: str, limit: int = 15) -> dic
 
             cur.execute(
                 """
-                SELECT order_id, tracking_number, carrier, status, created_at
-                FROM shipping_logs
-                WHERE order_id = ANY(%s)
-                ORDER BY created_at DESC
+                SELECT sl.order_id, sl.tracking_number, sl.carrier_slug AS carrier, sl.status,
+                       sl.shipped_at AS created_at
+                FROM shipping_logs sl JOIN orders o ON o.id=sl.order_id
+                  AND o.woo_id=sl.woo_order_id AND o.source=sl.source
+                WHERE sl.order_id = ANY(%s)
+                ORDER BY sl.shipped_at DESC, sl.id DESC
                 """,
                 (order_ids,),
             )
@@ -1605,6 +1673,11 @@ def gateway_orders_query(tenant: dict[str, Any], q: str, limit: int = 15) -> dic
     for o in rows:
         bil = _json_loads(o.get("billing"), {})
         items = _json_loads(o.get("line_items"), [])
+        if not isinstance(bil, dict):
+            bil = {}
+        if not isinstance(items, list):
+            items = []
+        numbers = {r["tracking_number"] for r in ship_by_oid.get(o["id"], []) if r["tracking_number"]}
         result.append(
             {
                 "id": o["id"],
@@ -1623,11 +1696,17 @@ def gateway_orders_query(tenant: dict[str, Any], q: str, limit: int = 15) -> dic
                 "postcode": bil.get("postcode") or "",
                 "address_1": bil.get("address_1") or "",
                 "date_created": _iso(o.get("date_created")),
-                "tracking_number": o.get("tracking_number") or "",
+                "tracking_number": next(iter(numbers)) if len(numbers) == 1 else "",
                 "is_undelivered": bool(o.get("is_undelivered")),
                 "items": [
-                    {"name": it.get("name"), "sku": it.get("sku"), "quantity": it.get("quantity"), "total": it.get("total")}
-                    for it in items if isinstance(it, dict)
+                    {
+                        "name": it.get("name"),
+                        "sku": it.get("sku"),
+                        "quantity": it.get("quantity"),
+                        "total": it.get("total"),
+                    }
+                    for it in items
+                    if isinstance(it, dict)
                 ],
                 "notes": notes_by_oid.get(o["id"], [])[:10],
                 "shipping_logs": ship_by_oid.get(o["id"], [])[:5],
