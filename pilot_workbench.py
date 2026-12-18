@@ -16,7 +16,12 @@ from reconciliation_core import dump, rows
 from pilot_checkout import simulate
 
 
-SECTIONS = {'checkout': '结账与可售量', 'notice': '企业微信预览', 'operations': '异常与回填'}
+SECTIONS = {
+    'checkout': '结账与可售量',
+    'notice': '企业微信预览',
+    'operations': '异常与回填',
+    'care': '售后与成本',
+}
 STATUS = {
     'reserved': '已预留',
     'partially_shipped': '部分出库',
@@ -120,6 +125,11 @@ def page(ctx, section, query):
                 offer['token'] = digest([ctx.user.id, offer['version'], offer['rate']])
         return view
     require(not query, 'selection')
+    if section == 'care':
+        from pilot_care import finance, care_page
+
+        require(finance(ctx), 'scope')
+        return care_page(ctx, orders(ctx))
     if section == 'notice':
         return notices(ctx)
     if section == 'operations':
@@ -131,6 +141,10 @@ def page(ctx, section, query):
 
 def submit(ctx, section, view, form):
     require(ctx.review, 'scope')
+    if section == 'care':
+        from pilot_care import decide
+
+        return decide(ctx, view, form, record)
     if section == 'operations':
         from pilot_operations import change
 
@@ -189,12 +203,14 @@ def response(app, c, user, site, section):
         flash = session.pop('workbench_message', None)
         if ctx.review:
             session.setdefault('parcel_desk_csrf', secrets.token_urlsafe(32))
+        from pilot_care import finance
+
         return make_response(
             render_template(
                 'pilot_workbench.html',
                 site=site,
                 section=section,
-                sections=SECTIONS,
+                sections={k: v for k, v in SECTIONS.items() if k != 'care' or finance(ctx)},
                 view=data,
                 review=ctx.review,
                 csrf=session.get('parcel_desk_csrf', ''),

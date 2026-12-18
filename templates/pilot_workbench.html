@@ -53,6 +53,24 @@
 {% endif %}
 </article>
 {% endfor %}
+{% elif section=='care' %}
+<p class="notice">按独立出库凭证追到原批次。金额以 PLN 计，缺凭证的项目保留待核。补发、退款只登记申请，不记账。</p>
+{% for r in view.rows %}
+<article><div class="row"><h2>{{ r.oid }}</h2>{% if not r.error %}<b class="pill">登记 {{ r.prior }} 笔</b>{% endif %}</div>
+{% if r.error %}<p class="blocked">{{ r.error }}</p>{% endif %}
+{% for p in r.parcels %}
+<div class="row item"><strong>{{ p.method }} · {{ p.label }}</strong><span>计划代收 {{ p.cod }}</span></div>
+{% if p.split %}<small>商品 {{ p.split.goods }}　优惠 −{{ p.split.discount }}　税 +{{ p.split.tax }}　配送 +{{ p.split.shipping }}　应付 {{ p.split.total }}</small>{% endif %}
+{% for s in p.sources %}<small>{{ s.pool }}　·　合同 {{ s.contract }}　·　批次 {{ s.batch }}　·　出库 {{ s.qty }} 件　·　单价 {{ s.unit_cost if s.unit_cost is not none else '待核' }} {{ s.currency }}</small>
+{% else %}<p>未核实出库，不推算实收。</p>{% endfor %}
+{% if p.money %}
+<div class="totals">采购成本 {{ p.money.cost }}　实收 {{ p.money.paid or '待核' }}　服务费 {{ p.money.service or '待核' }}　实付运费 {{ p.money.freight or '待核' }}
+<strong>售后调整前差额 {{ p.money.net }}</strong>{% if p.money.proof %}<small>收款及费用依据 {{ p.money.proof }}</small>{% endif %}</div>
+{% endif %}
+{% for item in p.actions %}<p class="item">{{ item.label }}　{{ item.proof }}</p>
+<small>{{ item.note or item.state }}</small>{{ confirm(item.token,'演练' ~ item.label) }}{% endfor %}
+{% endfor %}</article>
+{% else %}<p>本批暂无已分仓订单。</p>{% endfor %}
 {% elif section=='operations' %}
   <p class="notice">北京时间 {{ view.now }}　·　09:15 复核改动　·　14:00–14:20 集中上传　·　15:00 截单　·　次日 10:00 复核运单</p>
   {% macro review_action(action,token,title) %}
