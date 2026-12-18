@@ -36,7 +36,7 @@ def source(conn, oid, rule):
     site, woo = identity(conn, oid, rule)
     result = conn.execute(
         """
-        SELECT id,woo_id,source,date_modified_gmt,date_modified,status,currency,total::text AS total,
+        SELECT id,woo_id,source,date_created_gmt,date_modified_gmt,date_modified,status,currency,total::text AS total,
                payment_method,date_paid,date_paid_gmt,transaction_id,set_paid,warehouse_id,shipping,billing,
                meta_data,shipping_lines,line_items,refunds,is_undelivered,is_problem_return,
                delivery_confirmed,carrier_status,order_key,customer_note
@@ -209,9 +209,17 @@ def reserve(conn, oid, rule, assignments):
             check_new(conn, oid)
             parcels = promises(order, rule, assignments)
             conn.execute(
-                """INSERT INTO parcel_plans(order_id,site_id,source_hash,policy_hash,assignment_hash,source_version)
-                            VALUES (?,?,?,?,?,?)""",
-                (oid, site, digest(order), key, digest(assignments), revision(order).isoformat()),
+                """INSERT INTO parcel_plans(order_id,site_id,source_hash,policy_hash,assignment_hash,source_version,choice_hash)
+                            VALUES (?,?,?,?,?,?,?)""",
+                (
+                    oid,
+                    site,
+                    digest(order),
+                    key,
+                    digest(assignments),
+                    revision(order).isoformat(),
+                    digest(sorted(parcels, key=lambda p: p['ref'])),
+                ),
             )
             allocate(conn, oid, parcels, mapped_items(conn, site, order))
             conn.execute('DELETE FROM parcel_review WHERE order_id=?', (oid,))
@@ -234,7 +242,8 @@ def packages(conn, oid, order, rule):
     require(not conn.execute('SELECT 1 FROM parcel_review WHERE order_id=?', (oid,)).fetchone(), 'review')
     current = rows(
         conn,
-        """SELECT p.promise,s.status,s.tracking_number,s.fulfillment_id FROM parcel_choices p
+        """SELECT p.promise,p.ref,p.warehouse_id,p.cod_minor,p.service,s.status,s.tracking_number,s.fulfillment_id
+          FROM parcel_choices p
           JOIN oms_shipments s ON s.id=p.ref JOIN oms_fulfillments f ON f.id=s.fulfillment_id
           JOIN oms_order_fulfillment_state st ON st.order_id=p.order_id
           WHERE p.order_id=? AND f.order_id=p.order_id AND f.warehouse_id=p.warehouse_id AND f.revision=st.revision
@@ -243,7 +252,17 @@ def packages(conn, oid, order, rule):
         (oid,),
     )
     require(len(current) == len(parse(order['shipping_lines'], list)), 'mismatch')
-    return [dict(json.loads(r.pop('promise')), **r) for r in current]
+    promises_frozen = [json.loads(r['promise']) for r in current]
+    require(digest(promises_frozen) == frozen['choice_hash'], 'changed')
+    parcels = []
+    for p, r in zip(promises_frozen, current):
+        require(
+            (p['ref'], p['warehouse'], p['cod'], p['service'])
+            == (r['ref'], r['warehouse_id'], r['cod_minor'], r['service']),
+            'changed',
+        )
+        parcels.append(dict(p, **{k: r[k] for k in ('status', 'tracking_number', 'fulfillment_id')}))
+    return parcels
 
 
 def update_progress(conn, oid):

@@ -104,8 +104,8 @@ def test_batch_shortage_rolls_back_the_other_warehouse_before_retry(db, ctx):
 
 
 def test_cross_site_last_stock_and_simultaneous_replay(db, ctx):
-    a = place(db, ctx, 8101, 1, 'dpd', 10)
-    b = place(db, ctx, 8101, 2, 'dpd', 10)
+    a = place(db, ctx, 8101, 1, 'dpd', 10, date_created_gmt='2026-11-01T02:00:00')
+    b = place(db, ctx, 8101, 2, 'dpd', 10, date_created_gmt='2026-11-01T02:00:00')
     db.commit()
     outcomes = race(*[lambda c, x=x: reserve(c, *x)['status'] for x in (a, b, a, b, a, b)])
     assert sorted(outcomes) == ['hold'] * 3 + ['repeat'] * 2 + ['reserved']
@@ -137,3 +137,84 @@ def test_foreign_activity_mapping_and_contract_fail_closed(db, ctx):
     assert reserve(db, *args)['reason'] == 'prior_activity'
     db.execute("DELETE FROM rec_orders WHERE order_id=?", (args[0],))
     assert reserve(db, *args)['reason'] == 'ownership'
+
+
+def actor(c, uid=1):
+    from types import SimpleNamespace
+
+    r = c.execute('SELECT id,name,username,role FROM users WHERE id=?', (uid,)).fetchone()
+    return SimpleNamespace(**dict(r), is_authenticated=True)
+
+
+def test_export_files_are_package_specific_and_recheck_revocation(db, ctx):
+    from openpyxl import load_workbook
+    from parcel_preview import export, preview
+
+    args = place(db, ctx)
+    refs = reserve(db, *args)['refs']
+    admin = actor(db)
+    values = preview(db, admin, ctx.cfg, args[0])
+    assert values['total_cod'] == '240.01' and 'example.invalid' not in str(values)
+
+    def read(ref, user=admin):
+        return export(db, user, ctx.cfg, args[0], ref, (10, 1500))
+
+    data, ext, _ = read(refs[0])
+    assert ext == 'xlsx'
+    book = load_workbook(data)
+    sheet = book['下单模板']
+    assert sheet.max_row == 2 and sheet['T2'].value == 110.01 and sheet['A2'].value == refs[0]
+    assert sheet['H2'].value == 'Test 99' and 'LAB90K' not in str(list(sheet.values))
+    book.close()
+    out, ext, _ = read(refs[1])
+    raw = out.getvalue().decode()
+    assert ext == 'txt' and raw.endswith(';' + refs[1] + ';130;LAB90K') and 'Test 99' not in raw
+    with pytest.raises(Hold):
+        read('LAB-2-8001-32')
+    with pytest.raises(Hold):
+        export(db, admin, ctx.cfg, args[0], refs[0], (2, 1500))
+    db.execute("INSERT INTO user_site_exclusions(user_id,site_id) VALUES (1,1)")
+    with pytest.raises(Hold):
+        read(refs[0])
+    assert inventory(db)[1] == (62, 10, 1, 10, 1)
+
+
+def test_home_is_preview_only_and_no_duplicate_or_modified_export(db, ctx):
+    from parcel_preview import export
+    import json
+
+    args = place(db, ctx, mode='home')
+    (ref,) = reserve(db, *args)['refs']
+
+    def read():
+        return export(db, actor(db), ctx.cfg, args[0], ref, (10, 1500))
+
+    data, ext, _ = read()
+    obj = json.loads(data.getvalue())
+    assert (
+        ext == 'preview.json'
+        and obj['preview_only']
+        and obj['address'] == 'Test 99'
+        and 'locker_code' not in obj
+    )
+    place(db, ctx, 8050, mode='dpd')
+    with pytest.raises(Hold, match='duplicate'):
+        read()
+    db.execute("UPDATE parcel_choices SET cod_minor=0 WHERE ref=?", (ref,))
+    with pytest.raises(Hold, match='changed'):
+        read()
+
+
+def test_two_parcels_same_warehouse_share_native_fulfillment(db, ctx):
+    from parcel_cases import sample
+
+    row = sample()
+    lines = row['shipping_lines']
+    lines[0]['instance_id'] = 2
+    oid, rule, a = place(db, ctx, shipping_lines=lines)
+    a['31'] = a['32']
+    assert reserve(db, oid, rule, a)['status'] == 'reserved'
+    assert scalar(db, 'SELECT count(*) FROM oms_fulfillments WHERE order_id=?', (oid,)) == 1
+    assert scalar(db, 'SELECT count(*) FROM parcel_choices WHERE order_id=?', (oid,)) == 2
+    assert inventory(db)[1] == (62, 10, 2, 10, 2)
+    assert release(db, oid, rule) == 'cancelled'

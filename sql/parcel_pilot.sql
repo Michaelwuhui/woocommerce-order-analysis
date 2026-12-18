@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS parcel_plans (
     source_hash text NOT NULL,
     policy_hash text NOT NULL,
     assignment_hash text NOT NULL,
+    choice_hash text NOT NULL,
     source_version timestamptz NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );

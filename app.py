@@ -17623,6 +17623,24 @@ def _manual_partner_only_warehouse_scope(conn, user_id, permission='can_view'):
         for row in allowed
     )
 
+@app.route('/shipping/pilot/<oid>',defaults={'ref':None})
+@app.route('/shipping/pilot/<oid>/<ref>')
+@login_required
+@shipping_view_required
+def parcel_pilot_page(oid, ref):
+    if not app.testing or not app.config.get('WOO_PARCEL_PILOT'):
+        return '未开放此入口', 404
+    from parcel_preview import response
+    result = response(app, get_db_connection(), current_user, oid, ref, get_big_order_thresholds)
+    result.headers['Cache-Control'] = 'private, no-store'
+    result.headers['Referrer-Policy'] = 'no-referrer'
+    result.headers['X-Content-Type-Options'] = 'nosniff'
+    result.headers['Content-Security-Policy'] = (
+        "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    return result
+
+
 @app.route('/shipping/review')
 @login_required
 @shipping_view_required
@@ -18269,6 +18287,10 @@ def get_pending_orders():
         WHERE o.status IN ('processing', 'offline', 'partial-shipped')
     '''
     params = []
+    if app.testing and app.config.get('WOO_PARCEL_PILOT'):
+        # The old whole-order export and pending list cannot describe parcel-level promises.
+        query += ''' AND NOT EXISTS (SELECT 1 FROM parcel_plans pp WHERE pp.order_id=o.id)
+                     AND NOT EXISTS (SELECT 1 FROM parcel_review pr WHERE pr.order_id=o.id)'''
     
     # Apply source filter
     allowed_sources = get_user_customer_info_sources(current_user, conn=conn)

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>包裹核对 · {{ order_id }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/parcel_preview.css') }}">
+</head>
+<body>
+{% set labels = {'label_pending':'已预留','accepted':'已受理','picking':'拣货中','packed':'已打包','label_ready':'已有面单',
+                 'reserved':'已预留','partially_shipped':'部分出库','shipped':'已出库','delivered':'已妥投','in_transit':'运输中',
+                 'refused':'拒收','rejected':'仓库拒绝','returned':'已退回','returning':'退回中','exception':'需核查','cancelled':'已取消'} %}
+<main>
+  <header><strong>订单系统　/　包裹核对</strong><span>本机测试</span></header>
+  <section class="summary">
+    <div><small>母订单</small><h1>{{ order_id }}</h1><b>{{ labels.get(status,'待核实') }}</b></div>
+    <div><small>独立包裹</small><strong>{{ parcels|length }}</strong></div>
+    <div><small>计划代收合计 · PLN</small><strong>{{ total_cod }}</strong></div>
+  </section>
+  {% for p in parcels %}
+  <article>
+    <div class="row"><h2>{{ p.service }}</h2><b>{{ labels.get(p.status,'待核实') }}</b></div>
+    <div class="row"><div><small>仓库 {{ p.warehouse }}　·　{{ p.count }} 件</small><code>{{ p.ref }}</code></div>
+      <div class="amount"><small>本包代收 · PLN</small><strong>{{ p.cod }}</strong></div></div>
+    <details><summary>查看配送选择与商品行</summary>
+      <p>源站配送方式　<code>{{ p.method }}</code></p>
+      {% for id,qty in p['items'].items() %}<p>商品行 {{ id }}　×　{{ qty }}</p>{% endfor %}
+    </details>
+    {% if p.download %}<a href="{{ url_for('parcel_pilot_page',oid=order_id,ref=p.ref) }}">查看本包{% if p.service=='InPost 上门' %}字段预览{% else %}导单样本{% endif %}</a>{% endif %}
+  </article>
+  {% endfor %}
+  <footer>仅限合成订单。计划代收与实际回款分开核实。这里不会向仓库提交订单或发送通知。</footer>
+</main>
+</body></html>

@@ -1,0 +1,30 @@
+* {box-sizing:border-box}
+body {margin:0; background:#f4f7fa; color:#12263a; font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+main {width:min(836px,94%); margin:30px auto 60px; font-variant-numeric:tabular-nums}
+header,.row,.summary {display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap}
+header {margin-bottom:18px}
+header span,b {font-size:13px; padding:4px 11px; border-radius:10px; color:#136150; background:#e4f6ee}
+header span {color:#85580d; background:#ffefd1}
+.summary,article {border-radius:16px; padding:22px 26px; margin-bottom:16px}
+.summary {background:#15344c; color:white}
+.summary small {color:#c0d4e1}
+small,code {display:block; color:#536980; overflow-wrap:anywhere}
+h1,h2,strong {margin:0; font-weight:650}
+h1,.summary strong {font-size:28px}
+h1 {margin-bottom:8px}
+h2,.amount strong {font-size:21px}
+.amount {text-align:right}
+article {background:white; border:1px solid #dce5eb}
+.row {margin-bottom:14px}
+details {border-top:1px solid #e3eaf0; padding-top:12px}
+summary,a {color:#0b645b; cursor:pointer; font-weight:600}
+p code {display:inline}
+a {display:inline-block; margin-top:13px; text-underline-offset:4px}
+footer {font-size:13px; color:#536980}
+@media(max-width:540px) {
+  main {margin-top:14px}
+  .summary,article {padding:16px}
+  .summary div:first-child {flex:0 0 100%}
+  .row {gap:8px}
+  h2,.amount strong {font-size:18px}
+}
