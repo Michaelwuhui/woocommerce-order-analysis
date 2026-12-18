@@ -126,7 +126,7 @@ def candidates(conn, order_id, sku_id, values, required_qty):
     return sorted(result, key=lambda c: c['rec_rank'])
 
 
-def reserve(conn, order_id, item_id, warehouse_id, sku_id, quantity):
+def reserve(conn, order_id, item_id, warehouse_id, sku_id, quantity, *, pool_id=None):
     cfg = order_config(conn, order_id)
     if not cfg:
         return False
@@ -135,7 +135,13 @@ def reserve(conn, order_id, item_id, warehouse_id, sku_id, quantity):
     if not stock or int(stock['on_hand']) - int(stock['reserved']) < quantity:
         raise ReconciliationError('实物库存已变化，请重新分仓')
     remaining = quantity
-    for b in available_batches(conn, order_id, warehouse_id, sku_id):
+    batches = available_batches(conn, order_id, warehouse_id, sku_id)
+    if pool_id is not None and batches:
+        # An explicitly reviewed parcel must only draw from the selected owner's lots.
+        batches = [b for b in batches if b['pool_id'] == pool_id]
+        if not batches:
+            return False
+    for b in batches:
         current = conn.execute('SELECT b.qty_remaining,r.reserved FROM inv_batches b JOIN rec_batches r ON r.batch_id=b.id WHERE b.id=?' + lock(conn), (b['id'],)).fetchone()
         take = min(remaining, int(current['qty_remaining']) - int(current['reserved']))
         if take <= 0:

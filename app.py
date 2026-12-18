@@ -17623,6 +17623,18 @@ def _manual_partner_only_warehouse_scope(conn, user_id, permission='can_view'):
         for row in allowed
     )
 
+
+@app.route('/shipping/recovery/<int:site>', methods=['GET', 'POST'])
+@app.route('/shipping/allocation/<oid>', methods=['GET', 'POST'])
+@login_required
+@shipping_view_required
+def parcel_desk_page(site=None, oid=None):
+    if not app.testing or not app.config.get('WOO_PARCEL_DESK'):
+        return '未开放此入口', 404
+    from parcel_desk import response
+    return _private_parcel_response(response(app, get_db_connection(), current_user, site=site, oid=oid))
+
+
 @app.route('/shipping/stock-review/<oid>')
 @login_required
 @shipping_view_required
@@ -17650,7 +17662,7 @@ def _private_parcel_response(result):
     result.headers['Referrer-Policy'] = 'no-referrer'
     result.headers['X-Content-Type-Options'] = 'nosniff'
     result.headers['Content-Security-Policy'] = (
-        "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
     return result
 
@@ -17680,6 +17692,9 @@ def shipping_review_page():
         if app.testing and app.config.get('WOO_PARCEL_PILOT'):
             from parcel_preview import related_links
             review['parcel_links'] = related_links(conn, current_user, app.config['WOO_PARCEL_PILOT'], review['rows'])
+            if app.config.get('WOO_PARCEL_DESK'):
+                from parcel_desk import links
+                review['desk_sites'] = links(app, conn, current_user, review['sites'])
     except PermissionError:
         return private('无核对权限', 403)
     except BadFilter as error:

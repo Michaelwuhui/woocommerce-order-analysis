@@ -101,6 +101,18 @@ CREATE TABLE IF NOT EXISTS parcel_history (
     UNIQUE(site_id, evidence)
 );
 
+-- One audit record per successful decision in the synthetic desk. No addresses or waybills.
+CREATE TABLE IF NOT EXISTS parcel_desk_decisions (
+    order_id text NOT NULL REFERENCES orders(id),
+    action text NOT NULL CHECK (action IN ('restore','reserve','defer')),
+    reviewer_id bigint NOT NULL REFERENCES users(id),
+    version_hash text NOT NULL,
+    reason text NOT NULL,
+    decision_ref text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY(order_id,action,version_hash)
+);
+
 CREATE TABLE IF NOT EXISTS parcel_notice_drafts (
     notice_key text PRIMARY KEY,
     order_id text NOT NULL REFERENCES parcel_plans(order_id),

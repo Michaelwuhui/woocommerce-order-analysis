@@ -45,6 +45,11 @@
         <div class="buttons"><button type="submit">查询</button><a href="{{ url_for('shipping_review_page') }}">重置</a></div>
         <div class="help">按站点当地下单日筛选，最长 31 天。填写完整编号可跨日期查找。{% if not receipts_available %}当前范围未接入捷克 02 仓回执。{% endif %}</div>
     </form>
+    {% if desk_sites %}
+    <p>{% for id,history in desk_sites.items() %}{% if history %}
+      <a href="{{ url_for('parcel_desk_page', site=id) }}">{{ sites[id] }} · 核对断开期订单</a>　
+    {% endif %}{% endfor %}</p>
+    {% endif %}
     {% if too_many %}
     <p class="notice">范围超过 2,000 笔订单，未显示部分结果。请选择更短日期或单个站点。</p>
     {% else %}
@@ -88,6 +93,9 @@
                     <p>履约包裹 {{ row.packages }}　发货日志 {{ row.log_count }}　待同步日志 {{ row.pending_count }}</p>
                     {% if parcel_links and row.oid in parcel_links %}
                     <a href="{{ url_for('parcel_pilot_page', oid=row.oid) }}">逐包核对配送与代收</a>
+                    {% endif %}
+                    {% if desk_sites and row.site in desk_sites %}
+                    <a href="{{ url_for('parcel_desk_page', oid=row.oid) }}">分仓建议与审核</a>
                     {% endif %}
                     {% for warehouse, carrier, status, stamp in row.package_details %}
                     <div class="parcel">包裹 {{ loop.index }} · {{ warehouse }} · {{ carrier }} · {{ status }}{% if stamp %}（{{ stamp.strftime('%m-%d %H:%M') }}）{% endif %}</div>

@@ -177,7 +177,9 @@ def allocate(conn, oid, parcels, items):
                 VALUES (?,?,?,?,?) RETURNING id""",
             (fulfillment[wid], item['id'], item['sku_id'], qty, item['wc_sku']),
         ).fetchone()
-        require(stock.reserve(conn, oid, row[0], wid, item['sku_id'], qty), 'ownership')
+        require(
+            stock.reserve(conn, oid, row[0], wid, item['sku_id'], qty, pool_id=pools[wid, key]), 'ownership'
+        )
         # Check the frozen pool on every source, even when the same SKU is held by several owners.
         origins = rows(
             conn, 'SELECT snapshot, reserved FROM rec_sources WHERE fulfillment_item_id=?', (row[0],)
@@ -270,6 +272,10 @@ def check_split(conn, site, order, rule, parcels):
 def reserve(conn, oid, rule, assignments):
     """Lock the parent first. Savepoints roll back ALL reservations and leave a private reason."""
     site, order = source(conn, oid, rule)
+    if conn.execute(
+        "SELECT 1 FROM parcel_review WHERE order_id=? AND reason='desk_deferred'", (oid,)
+    ).fetchone():
+        return dict(status='hold', reason='desk_deferred')
     try:
         with conn._raw.transaction():
             existing = conn.execute('SELECT * FROM parcel_plans WHERE order_id=?', (oid,)).fetchone()

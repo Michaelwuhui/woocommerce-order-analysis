@@ -6,7 +6,7 @@ import os
 import re
 
 from parcel_promise import digest, minor, positive, require, Hold
-from parcel_store import identity, prior_activity
+from parcel_store import identity, lab, prior_activity
 from shipping_review import parse
 from sync_order_versions import decide, pilot_sites, revision
 from sync_utils import WC_ORDER_FIELDS, woo_order_values
@@ -34,7 +34,20 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
     require(
         positive(site) and site in pilot_sites() and os.getenv('WOO_PARCEL_HISTORY_GUARD') == 'lab', 'scope'
     )
-    identity(conn, f'{site}-1', rule)
+    writing = approvals is not None
+    if writing:
+        identity(conn, f'{site}-1', rule)
+    else:
+        lab(conn)
+        require(
+            re.fullmatch(r'https://[a-z0-9-]+\.invalid', rule.get('url', ''))
+            and conn.execute(
+                """SELECT 1 FROM sites WHERE id=? AND url=? AND country='PL'
+                         AND api_status IS DISTINCT FROM 'archived'""",
+                (site, rule['url']),
+            ).fetchone(),
+            'scope',
+        )
     require(isinstance(orders, list) and 0 < len(orders) <= 250, 'page')
     require(
         all(isinstance(t, datetime) and t.utcoffset() == timedelta(0) for t in (start, end))
@@ -50,13 +63,23 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
             'identity',
         )
         batches[f"{site}-{order['id']}"].append(order)
-    conn.execute("SELECT pg_advisory_xact_lock(47823,hashtext(?))", (str(site),))
+    if writing:
+        conn.execute("SELECT pg_advisory_xact_lock(47823,hashtext(?))", (str(site),))
+    keys = defaultdict(set)
+    for oid, group in batches.items():
+        for record in group:
+            key = record.get('order_key')
+            if isinstance(key, str) and key.strip():
+                keys[key].add(oid)
     report = {}
     with conn._raw.transaction():
         for oid, group in sorted(batches.items()):
             try:
                 data, why = decide(group, None)
                 require(data, why)
+                require(
+                    isinstance(data.get('order_key'), str) and len(keys[data['order_key']]) == 1, 'identity'
+                )
                 require(
                     all(
                         digest(record) == digest(data)
@@ -82,7 +105,8 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
                 )
                 existing = conn.execute(
                     """SELECT id,source,woo_id,order_key FROM orders
-                       WHERE id=? OR (source=? AND (woo_id=? OR order_key=?)) FOR UPDATE""",
+                       WHERE id=? OR (source=? AND (woo_id=? OR order_key=?))"""
+                    + (' FOR UPDATE' if writing else ''),
                     (oid, rule['url'], data['id'], data.get('order_key')),
                 ).fetchall()
                 if existing:

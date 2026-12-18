@@ -12,11 +12,9 @@ from shipping_review import BEIJING, SERVICES, parse
 from shipping_review_store import pilot, scope
 
 
-def inventory_access(conn, user, config, oid):
+def site_access(conn, user, config, site):
     """Require both inventory and shipping rights. Never infer rights from a stocktake grant."""
     lab(conn)
-    require(re.fullmatch(r'[1-9][0-9]{0,15}-[1-9][0-9]{0,17}', oid), 'identity')
-    site, woo = map(int, oid.split('-'))
     rules = pilot(user, config)
     access, names = scope(conn, user, rules)
     require(site in access, 'scope')
@@ -37,6 +35,13 @@ def inventory_access(conn, user, config, oid):
         ).fetchone(),
         'scope',
     )
+    return rule, {w: names[w] for w in warehouse_ids}
+
+
+def inventory_access(conn, user, config, oid):
+    require(re.fullmatch(r'[1-9][0-9]{0,15}-[1-9][0-9]{0,17}', oid), 'identity')
+    site, woo = map(int, oid.split('-'))
+    rule, warehouse_ids = site_access(conn, user, config, site)
     involved = rows(
         conn,
         """SELECT warehouse_id FROM oms_fulfillments WHERE order_id=?
@@ -45,7 +50,7 @@ def inventory_access(conn, user, config, oid):
         (oid, oid, oid),
     )
     require(all(w['warehouse_id'] in warehouse_ids for w in involved), 'scope')
-    return site, woo, rule, {w: names[w] for w in warehouse_ids}
+    return site, woo, rule, warehouse_ids
 
 
 def permitted(conn, user, config, oid):
@@ -199,7 +204,7 @@ def incoming(conn, wid, sku, stores):
     return result
 
 
-def batch_report(conn, oid, wid, sku, pool, terms, assigned, qty):
+def batch_report(conn, oid, wid, sku, pool, terms, assigned, qty, *, bind_version=False):
     stock = conn.execute(
         """SELECT s.on_hand,s.reserved,COALESCE(i.inventory_authority,'local') AS authority,
          w.is_active,m.is_enabled FROM warehouses w
@@ -210,18 +215,18 @@ def batch_report(conn, oid, wid, sku, pool, terms, assigned, qty):
     ).fetchone()
     lots = rows(
         conn,
-        """SELECT b.id,b.qty_remaining,b.expiry_date,r.pool_id,r.reserved,
+        """SELECT b.id,b.qty_remaining,b.expiry_date,r.pool_id,r.reserved,r.unit_cost,r.currency,
         COALESCE(SUM(s.reserved),0) AS allocated,
         COALESCE(SUM(s.reserved) FILTER (WHERE s.order_id=?),0) AS own,
         COALESCE(SUM(s.shipped) FILTER (WHERE s.order_id=?),0) AS sent
         FROM inv_batches b LEFT JOIN rec_batches r ON r.batch_id=b.id
         LEFT JOIN rec_sources s ON s.batch_id=b.id
         WHERE b.warehouse_id=? AND b.sku_id=?
-        GROUP BY b.id,b.qty_remaining,b.expiry_date,r.pool_id,r.reserved""",
+        GROUP BY b.id,b.qty_remaining,b.expiry_date,r.pool_id,r.reserved,r.unit_cost,r.currency ORDER BY b.id""",
         (oid, oid, wid, sku),
     )
     contract = conn.execute(
-        """SELECT p.name,c.data FROM rec_objects p
+        """SELECT p.name,p.data AS ownership,c.data FROM rec_objects p
         LEFT JOIN rec_objects c ON c.id=? AND c.kind='contract'
         WHERE p.kind='pool' AND p.id=?""",
         (terms.get('contracts', {}).get(pool), pool),
@@ -243,6 +248,16 @@ def batch_report(conn, oid, wid, sku, pool, terms, assigned, qty):
         excluded=0,
         reason=None,
     )
+
+    if bind_version:
+        # A replacement lot or changed contract can leave the total unchanged.
+        result['inventory_version'] = digest(
+            [
+                str(contract['ownership']) if contract else '',
+                str(contract['data']) if contract else '',
+                [[str(value) if value is not None else None for value in row.values()] for row in lots],
+            ]
+        )
 
     def unknown(message):
         return dict(result, reason=message)

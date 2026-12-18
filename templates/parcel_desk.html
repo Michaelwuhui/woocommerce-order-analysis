@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ '断开期订单核对' if mode=='recovery' else '分仓建议与审核' }} · 站点 {{ site }}</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='css/parcel_desk.css') }}">
+</head>
+<body>
+{% macro review_fields(action,token,choices,caption) %}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="action" value="{{ action }}">
+  <input type="hidden" name="token" value="{{ token }}">
+  <label>审核依据编号<input name="reference" required maxlength="96" placeholder="填写内部凭证编号" autocomplete="off"></label>
+  {% if choices %}
+  <label>处理原因<select name="reason" required><option value="">请选择</option>
+    {% for key,name in choices.items() %}<option value="{{ key }}">{{ name }}</option>{% endfor %}
+  </select></label>
+  {% endif %}
+  <label class="check"><input type="checkbox" required name="confirmed" value="yes">{{ caption }}</label>
+{% endmacro %}
+<main>
+  <header><span>订单系统　/　仓配管理　/　站点 {{ site }}</span><span class="lab">隔离试验</span></header>
+  {% if message_ok %}<p class="notice success">{{ message_ok }}</p>{% endif %}
+  {% if mode=='recovery' %}
+  <section class="mast">
+    <div><h1>断开期订单核对</h1>
+    <p>{{ start.strftime('%Y-%m-%d %H:%M') }} 至 {{ end.strftime('%Y-%m-%d %H:%M') }} UTC　·　不含结束时刻</p></div>
+    <div class="count"><span>源站订单<strong>{{ source_count }}</strong></span><span>可补录<strong>{{ ready }}</strong></span></div>
+  </section>
+  <p class="hint">{{ '完整快照，双向比对。' if complete else '局部快照，仅核对本批记录，不推断缺失。' }}只补入已处理且凭证相符的缺单，不覆盖原记录。</p>
+  <form method="post" class="cases">
+    {% if can_review %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
+    <div class="filters" role="group" aria-label="筛选差异">
+      <label><input type="radio" name="filter" value="all" checked>全部 {{ rows|length }}</label>
+      {% for code,label,n in counts %}<label><input type="radio" name="filter" value="{{ code }}">{{ label }} {{ n }}</label>{% endfor %}
+    </div>
+    <section class="list">
+      <div class="columns"><span>订单编号</span><span>源站状态</span><span>核对结果</span><span>处理依据</span></div>
+      {% for row in rows %}
+      <div class="entry {{ row.group }}">
+        <div>{% if row.token and can_review %}<label class="check"><input type="checkbox" name="selected" value="{{ row.token }}"><strong>{{ row.oid }}</strong></label>
+        {% else %}<strong>{{ row.oid }}</strong>{% endif %}</div>
+        <span>{{ row.source }}</span><span><b class="pill">{{ row.label }}</b></span>
+        <span class="why">{{ row.reason }}{% if row.approval %}<small>凭证 {{ row.approval.evidence }}</small>{% endif %}</span>
+      </div>
+      {% else %}<p class="hint">本时间段没有可核对的记录。</p>{% endfor %}
+    </section>
+    {% if can_review and ready %}
+    <section class="actions">
+      <label class="check"><input type="checkbox" name="confirmed" value="yes" required>已核实勾选订单的处理凭证，仅在测试库补录</label>
+      <button type="submit">静默补录选中订单</button>
+    </section>
+    {% endif %}
+  </form>
+  <footer>补录不触发发货、库存、账务或通知。存在差异的记录保留原状，需人工查证。</footer>
+  {% else %}
+  <section class="mast">
+    <div><h1>分仓建议与审核</h1><p>订单 {{ oid }}　·　{{ '按已确认配送组逐包核对' if split else '按整单核对' }}</p></div>
+    <a href="{{ url_for('parcel_inventory_page',oid=oid) }}">核对库存与预留 →</a>
+  </section>
+  {% if deferred %}<p class="notice">上次审核已退回。补齐依据后再提交，不会自动重试。</p>{% endif %}
+  <p class="notice {{ 'success' if assigned else '' }}">{{ message }}</p>
+  {% if assigned %}<p><a href="{{ url_for('parcel_pilot_page',oid=oid) }}">查看原包裹与预留结果 →</a></p>{% endif %}
+  {% for c in cards %}
+    <article class="option {{ 'preferred' if c.recommended else '' }}">
+      <div class="row"><h2>{{ c.warehouses }}</h2>
+        {% if c.reason %}<b class="pill">暂不可选</b>
+        {% elif c.recommended %}<b class="pill green">整单推荐</b>
+        {% elif c.override %}<b class="pill">需特别授权</b>
+        {% else %}<b class="pill">人工审核</b>{% endif %}
+      </div>
+      {% for p in c.packages %}
+        <div class="parcel"><div><strong>{{ p.service }}</strong><small>{{ p.warehouse }}　·　{{ p.pool or '货权待核' }}</small>
+          {% for item in p['items'] %}<small>{{ item.sku }} × {{ item.qty }}</small>{% endfor %}</div>
+        <span>{{ p.qty }} 件</span><div><small>本包计划代收</small><strong>{{ p.amount }} PLN</strong></div></div>
+      {% endfor %}
+      {% if c.reason %}<p class="blocked">{{ c.reason }}</p>{% endif %}
+      {% for text in c.available %}<small>{{ text }}</small>{% endfor %}
+      {% for text in c.shortages %}<small>{{ text }}</small>{% endfor %}
+      {% if c.token %}
+        <details {% if c.recommended or split %}open{% endif %}><summary>审核此方案</summary>
+          <form method="post" class="decision">
+            {% if c.cross %}
+              <label>额外运费承担方<select name="freight" required><option value="">请按约定选择</option>
+              {% for party in parties %}<option value="{{ party.id }}">{{ party.name }}</option>{% endfor %}</select></label>
+            {% endif %}
+            {% if split %}<label class="check"><input type="checkbox" name="consent" value="yes" required>客户已同意分包、各包配送及代收金额</label>{% endif %}
+            {{ review_fields('reserve',c.token,overrides if c.override else none,'已核实货盘和库存，仅预留测试库存') }}
+            <button type="submit">确认方案并预留</button>
+          </form>
+        </details>
+      {% endif %}
+    </article>
+  {% endfor %}
+  {% if rejected %}<article><h2>不符合条件的配送组合</h2>
+    {% for r in rejected %}<div class="row exclude"><strong>{{ r.name }} · {{ r.service }}</strong><span>{{ r.reason }}</span></div>{% endfor %}
+  </article>{% endif %}
+  {% if can_defer %}<article><details><summary>退回待核，暂不预留</summary>
+    <form method="post" class="decision">
+      {{ review_fields('defer',ticket,returns,'保留原订单，暂停本次分配') }}
+      <button type="submit" class="muted">退回待核</button>
+    </form>
+  </details></article>{% endif %}
+  <footer>先满足客户配送要求，再考虑整单合包和已批准的货盘顺序。不会改动源站订单、生成面单或通知仓库。</footer>
+  {% endif %}
+</main>
+</body>
+</html>

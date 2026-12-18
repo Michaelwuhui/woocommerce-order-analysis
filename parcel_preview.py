@@ -122,6 +122,7 @@ def preview(conn, user, config, oid):
             'split_review': '跨仓代收待人工审核，核对客户同意与额外运费承担方',
             'cross_capability': '跨仓代收能力未获仓库确认',
             'manual_upload': '已有仓库记录，请查原客户参考号，暂停重复上传',
+            'desk_deferred': '审核人已退回，请补齐依据后重新复核分仓',
             'priority': '有多个可行货盘，优先顺序待确认',
             'tracking': '运单有变化，请核对原单号和新运单',
             'cz02_pending': '仓库提交已锁定，按原参考号核对受理结果',

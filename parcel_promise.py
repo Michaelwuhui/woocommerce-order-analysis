@@ -245,9 +245,14 @@ def recommend_whole_order(order, rule, offers):
                 continue
             raise
         viable[digest(p)] = p
+    return preferred_whole_order(rule, list(viable.values()))
+
+
+def preferred_whole_order(rule, viable):
+    """Share the exact priority and tie policy with the inventory-backed desk."""
     require(viable, 'no_whole_order')
     if len(viable) == 1:
-        return next(iter(viable.values()))
+        return viable[0]
     ranking = rule['packages'].get('pool_priority')
     require(isinstance(ranking, dict) and clean(ranking.get('approved_ref')), 'priority')
     pools = ranking.get('pools')
@@ -255,10 +260,10 @@ def recommend_whole_order(order, rule, offers):
         isinstance(pools, list)
         and all(clean(x) for x in pools)
         and len(pools) == len(set(pools))
-        and all(p['pool'] in pools for p in viable.values()),
+        and all(p['pool'] in pools for p in viable),
         'priority',
     )
-    ranked = sorted(viable.values(), key=lambda p: pools.index(p['pool']))
+    ranked = sorted(viable, key=lambda p: pools.index(p['pool']))
     require(ranked[0]['pool'] != ranked[1]['pool'], 'priority')
     return ranked[0]
 
