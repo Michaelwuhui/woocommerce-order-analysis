@@ -6,7 +6,7 @@ import re
 
 import reconciliation_inventory as stock
 from fulfillment_service import sync_order_items
-from parcel_promise import Hold, digest, positive, progress, promises, require
+from parcel_promise import Hold, clean, digest, positive, progress, promises, require
 from reconciliation_core import ReconciliationError, dump, order_config, rows
 from shipping_review import parse
 from site_connection_service import lock_active_sites
@@ -66,6 +66,12 @@ def note(conn, oid, reason, order):
 
 
 def prior_activity(conn, oid):
+    # A manual upload may be discovered after a reservation or before a history import.
+    if conn.execute("SELECT to_regclass('public.cz02_review_receipts')").fetchone()[0]:
+        require(
+            not conn.execute("SELECT 1 FROM cz02_review_receipts WHERE site_order_key=?", (oid,)).fetchone(),
+            'manual_upload',
+        )
     return conn.execute(
         """SELECT 1 FROM shipping_logs WHERE order_id=?
           UNION ALL SELECT 1 FROM external_operations WHERE order_id=? AND operation_type='ship_order'
@@ -194,6 +200,72 @@ def allocate(conn, oid, parcels, items):
         )
 
 
+def split_key(conn, order, rule, parcels):
+    if order['payment_method'] != 'cod' or len({p['warehouse'] for p in parcels}) < 2:
+        return None
+    routes = sorted({f"{p['warehouse']}/{p['service']}" for p in parcels})
+    capability = rule['packages'].get('cross_cod')
+    require(
+        isinstance(capability, dict)
+        and capability.get('routes') == routes
+        and capability.get('confirmed') is True
+        and clean(capability.get('evidence')),
+        'cross_capability',
+    )
+    return digest([order, policy(conn, order['id'], rule), sorted(parcels, key=lambda p: p['ref'])])
+
+
+def reviewer_access(conn, site, rule, reviewer, parcels):
+    from shipping_review_store import scope
+    from parcel_preview import can_export
+
+    require(reviewer.is_authenticated and reviewer.id in rule['packages'].get('reviewers', []), 'reviewer')
+    access, _ = scope(conn, reviewer, {site: rule})
+    require(
+        site in access
+        and all(
+            p['warehouse'] in access[site]['allowed'] and can_export(conn, reviewer, p['warehouse'])
+            for p in parcels
+        ),
+        'reviewer',
+    )
+
+
+def approve_split(conn, oid, rule, assignments, *, reviewer, freight_party, decision_ref):
+    """Internal test operator, separate from Woo input. No stock or order mutation."""
+    site, order = source(conn, oid, rule)
+    check_new(conn, oid)
+    parcels = promises(order, rule, assignments)
+    key = split_key(conn, order, rule, parcels)
+    require(key and clean(decision_ref), 'review_evidence')
+    reviewer_access(conn, site, rule, reviewer, parcels)
+    require(
+        conn.execute("SELECT 1 FROM rec_objects WHERE id=? AND kind='party'", (freight_party,)).fetchone(),
+        'freight_party',
+    )
+    conn.execute(
+        """INSERT INTO parcel_split_reviews(order_id,plan_hash,reviewer_id,freight_party,decision_ref)
+                   VALUES (?,?,?,?,?)""",
+        (oid, key, reviewer.id, freight_party, decision_ref),
+    )
+
+
+def check_split(conn, site, order, rule, parcels):
+    from types import SimpleNamespace
+
+    key = split_key(conn, order, rule, parcels)
+    if not key:
+        return
+    record = conn.execute(
+        """SELECT r.plan_hash,u.id,u.username,u.name,u.role
+        FROM parcel_split_reviews r JOIN users u ON u.id=r.reviewer_id
+        WHERE r.order_id=? ORDER BY r.id DESC LIMIT 1""",
+        (order['id'],),
+    ).fetchone()
+    require(record and record['plan_hash'] == key, 'split_review')
+    reviewer_access(conn, site, rule, SimpleNamespace(**dict(record), is_authenticated=True), parcels)
+
+
 def reserve(conn, oid, rule, assignments):
     """Lock the parent first. Savepoints roll back ALL reservations and leave a private reason."""
     site, order = source(conn, oid, rule)
@@ -209,6 +281,7 @@ def reserve(conn, oid, rule, assignments):
                 return dict(status='repeat')
             check_new(conn, oid)
             parcels = promises(order, rule, assignments)
+            check_split(conn, site, order, rule, parcels)
             conn.execute(
                 """INSERT INTO parcel_plans(order_id,site_id,source_hash,policy_hash,assignment_hash,source_version,choice_hash)
                             VALUES (?,?,?,?,?,?,?)""",
@@ -264,6 +337,8 @@ def packages(conn, oid, order, rule, *, reconciling=False):
     require(len(current) == len(parse(order['shipping_lines'], list)), 'mismatch')
     promises_frozen = [json.loads(r['promise']) for r in current]
     require(digest(promises_frozen) == frozen['choice_hash'], 'changed')
+    if not reconciling:
+        check_split(conn, frozen['site_id'], order, rule, promises_frozen)
     parcels = []
     for p, r in zip(promises_frozen, current):
         require(

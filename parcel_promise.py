@@ -222,6 +222,47 @@ def _promises(order, rule, assignments):
     return parcels
 
 
+def recommend_whole_order(order, rule, offers):
+    """Rank complete synthetic stock snapshots. Reservation still locks and checks real lab batches."""
+    lines = parse(order.get('shipping_lines'), list)
+    require(lines and len(lines) == 1, 'split_review')
+    items = parse(order.get('line_items'), list)
+    require(items and isinstance(offers, list), 'items')
+    need = Counter()
+    for item in items:
+        require(isinstance(item, dict) and clean(item.get('sku')) and positive(item.get('quantity')), 'items')
+        need[item['sku']] += item['quantity']
+    viable = {}
+    for offer in offers:
+        require(isinstance(offer, dict) and isinstance(offer.get('available'), dict), 'stock')
+        available = offer['available']
+        if not all(positive(available.get(sku)) and available[sku] >= qty for sku, qty in need.items()):
+            continue
+        try:
+            (p,) = promises(order, rule, offer.get('assignments'))
+        except Hold as exc:
+            if str(exc) in {'service', 'charge', 'warehouse', 'weight', 'size', 'cod_limit', 'owner', 'pool'}:
+                continue
+            raise
+        viable[digest(p)] = p
+    require(viable, 'no_whole_order')
+    if len(viable) == 1:
+        return next(iter(viable.values()))
+    ranking = rule['packages'].get('pool_priority')
+    require(isinstance(ranking, dict) and clean(ranking.get('approved_ref')), 'priority')
+    pools = ranking.get('pools')
+    require(
+        isinstance(pools, list)
+        and all(clean(x) for x in pools)
+        and len(pools) == len(set(pools))
+        and all(p['pool'] in pools for p in viable.values()),
+        'priority',
+    )
+    ranked = sorted(viable.values(), key=lambda p: pools.index(p['pool']))
+    require(ranked[0]['pool'] != ranked[1]['pool'], 'priority')
+    return ranked[0]
+
+
 def progress(states):
     states = set(states)
     if not states:

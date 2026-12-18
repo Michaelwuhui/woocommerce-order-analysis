@@ -127,10 +127,17 @@ def test_complete_last_parcel_not_partial_and_pending_is_not_dispatch():
         ('2025-12-31T15:01:00+08:00', '01-01'),
     ],
 )
-def test_cutoff_is_acceptance_in_beijing_not_dispatch(when, plan):
-    r = locker(receipt(accepted_at=when))
+def test_cutoff_uses_confirmed_upload_in_beijing(when, plan):
+    r = locker(receipt(accepted_at=when, uploaded_at=when))
     assert r['group'] == 'watch' and f'计划 {plan}' in r['evidence'][0]
     assert r['packages'] == 0 and r['log_count'] == 0
+
+
+def test_delayed_acceptance_does_not_move_an_upload_to_tomorrow():
+    r = locker(receipt(accepted_at='2026-12-17T15:05:00+08:00', uploaded_at='2026-12-17T14:58:00+08:00'))
+    assert '计划 12-17' in r['evidence'][0]
+    assert '上传时间待核' in locker(receipt())['evidence'][0]
+    assert 'conflict' in locker(receipt(uploaded_at='2026-12-17T15:15:00+08:00'))['keys']
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,10 @@ def config(pool='local', cz_pool='cz'):
             'scope': 'synthetic',
             'split': True,
             'split_cod': True,
+            'reviewers': [1],
+            'cross_cod': dict(
+                routes=['61/dpd_home', '62/inpost_locker'], confirmed=True, evidence='LAB-ONLY'
+            ),
             'prepaid': ['card'],
             'limits': {
                 '61': {'dpd_home': dict(cap, pools=[pool])},

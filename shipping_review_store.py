@@ -253,6 +253,7 @@ WHERE e.operation_type='ship_order' AND e.order_id IN ({keys})
 """
 RECEIPTS = """
 SELECT r.site_order_key AS order_id, r.status, r.accepted_at, r.service, r.currency,
+       to_jsonb(r)->>'uploaded_at' AS uploaded_at,
        CAST(r.cod_amount AS text) AS cod_amount, r.evidence_ref, r.dispatch_proof,
        EXISTS (SELECT 1 FROM cz02_review_receipts prev
                WHERE prev.account_key=r.account_key AND prev.warehouse_code=r.warehouse_code

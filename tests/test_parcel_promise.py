@@ -129,3 +129,35 @@ def test_verified_prepayment_and_home_delivery_do_not_inherit_cod_or_locker():
     assert progress(['shipped', 'reserved']) == 'partially_shipped'
     assert progress(['accepted', 'reserved']) == 'reserved'
     assert progress(['shipped', 'returned']) == 'exception'
+
+
+def test_whole_order_needs_matching_service_stock_and_approved_ranking():
+    from parcel_promise import recommend_whole_order
+
+    order = dict(sample(mode='dpd'), id='1-8001')
+    order['line_items'].append(dict(order['line_items'][0], id=22))
+    rule = config()['sites']['1']
+    rule['warehouses']['63'] = {'dpd_home': True}
+    limits = rule['packages']['limits']
+    limits['63'] = {'dpd_home': dict(limits['61']['dpd_home'], pools=['approved'])}
+
+    def offer(wid, pool, qty):
+        return dict(assignments={'31': choice(wid, pool)}, available={'NOTEBOOK': qty})
+
+    options = [offer(62, 'cz', 3), offer(61, 'local', 2), offer(63, 'approved', 1)]
+    choose = lambda: recommend_whole_order(order, rule, options)
+    assert choose()['warehouse'] == 61
+    options[2]['available']['NOTEBOOK'] = 2
+    with pytest.raises(Hold, match='priority'):
+        choose()
+    rule['packages']['pool_priority'] = {'pools': ['cz', 'approved', 'local'], 'approved_ref': 'LAB'}
+    assert choose()['warehouse'] == 63
+    options.reverse()
+    assert choose()['warehouse'] == 63
+    rule['packages']['pool_priority']['pools'] = ['local']
+    with pytest.raises(Hold, match='priority'):
+        choose()
+    with pytest.raises(Hold, match='no_whole_order'):
+        recommend_whole_order(order, rule, [offer(61, 'local', 1), offer(63, 'approved', 1)])
+    with pytest.raises(Hold, match='split_review'):
+        recommend_whole_order(sample(), rule, options)

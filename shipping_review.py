@@ -117,6 +117,12 @@ def service_check(order, policy, warehouse_ids, flag):
     return service
 
 
+def upload_day(uploaded):
+    """Nominal cutoff bucket in Beijing, not a promise of carrier handover."""
+    beijing = uploaded.astimezone(BEIJING)
+    return beijing.date() + timedelta(days=int(beijing.time() > time(15)))
+
+
 def check_receipts(order, receipts, service, flag, note, now):
     """Latest revision per receipt within one authorized site/account. Never sum COD."""
     if not receipts:
@@ -132,8 +138,14 @@ def check_receipts(order, receipts, service, flag, note, now):
     if accepted > now:
         flag('conflict', '仓库受理日期无效')
         return
-    planned = accepted.date() + timedelta(days=int(accepted.time() > time(15)))
-    note(f"捷克 02 仓受理，计划 {planned:%m-%d} 处理", accepted)
+    uploaded = moment(row.get('uploaded_at'), require_zone=True)
+    if row.get('uploaded_at') is not None and (not uploaded or uploaded > accepted):
+        flag('conflict', '仓库上传时间无效或晚于受理时间', accepted)
+        return
+    if uploaded:
+        note(f"捷克 02 仓受理，按上传时间归入计划 {upload_day(uploaded):%m-%d} 批次", accepted)
+    else:
+        note('捷克 02 仓已受理，上传时间待核', accepted)
     if row['service'] != service or service not in ('inpost_home', 'inpost_locker'):
         flag('service', '仓库回执与买家配送选择无法对应', accepted)
     if order['currency'] != row['currency'] or order.get('payment_method') in (None, ''):

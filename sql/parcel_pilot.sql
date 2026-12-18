@@ -14,6 +14,18 @@ CREATE TABLE IF NOT EXISTS parcel_review (
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- A checkout field cannot authorize a cross-warehouse collection.
+CREATE TABLE IF NOT EXISTS parcel_split_reviews (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    order_id text NOT NULL REFERENCES orders(id),
+    plan_hash text NOT NULL,
+    reviewer_id bigint NOT NULL REFERENCES users(id),
+    freight_party text NOT NULL REFERENCES rec_objects(id),
+    decision_ref text NOT NULL CHECK (trim(decision_ref)<>''),
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS parcel_review_latest ON parcel_split_reviews(order_id,id DESC);
+
 CREATE TABLE IF NOT EXISTS parcel_plans (
     order_id text PRIMARY KEY REFERENCES orders(id),
     site_id bigint NOT NULL REFERENCES sites(id),

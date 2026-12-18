@@ -138,7 +138,10 @@ def test_receipt_revision_survives_replay_identity_conflict_and_missing_source(d
         result = page(demo, lead, order='61-7')
         assert result['receipts_available'] and result['total'] == 1
         entry = result['rows'][0]
-        assert entry['group'] == 'clear' and '12-18' in entry['evidence'][0]
+        assert entry['group'] == 'clear' and '上传时间待核' in entry['evidence'][0]
+    raw.execute("ALTER TABLE cz02_review_receipts ADD COLUMN uploaded_at timestamptz")
+    raw.execute("UPDATE cz02_review_receipts SET uploaded_at=accepted_at WHERE receipt_ref='REF'")
+    assert '计划 12-18' in page(demo, lead, order='61-7')['rows'][0]['evidence'][0]
     assert page(demo, lead, order='61-5')['total'] == 0
     raw.execute(
         "UPDATE cz02_review_receipts SET site_order_key='61-8' WHERE revision=1 AND receipt_ref='REF'"

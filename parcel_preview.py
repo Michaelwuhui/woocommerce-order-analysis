@@ -101,6 +101,11 @@ def preview(conn, user, config, oid):
             'changed': '源站订单或配送配置有变化',
             'service': '配送方式或地址待核实',
             'split_cod': '跨仓代收尚未开放',
+            'split_review': '跨仓代收待人工审核，核对客户同意与额外运费承担方',
+            'cross_capability': '跨仓代收能力未获仓库确认',
+            'manual_upload': '已有仓库记录，请查原客户参考号，暂停重复上传',
+            'priority': '有多个可行货盘，优先顺序待确认',
+            'tracking': '运单有变化，需核实原始参考号与最新凭证',
         }.get(issue[0], '配送、货权或仓库凭证冲突')
         return dict(order_id=oid, status='hold', reason=reason, parcels=[])
     parcels = packages(conn, oid, order, rule)

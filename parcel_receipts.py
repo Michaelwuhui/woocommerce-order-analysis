@@ -3,7 +3,6 @@
 There is deliberately no warehouse URL, credentials, submission or retry transport.
 """
 
-from datetime import time, timedelta
 import json
 import re
 
@@ -14,7 +13,7 @@ import reconciliation_inventory as stock
 from parcel_promise import Hold, digest, minor, positive, require
 from parcel_store import lab, packages, source, stock_guard, update_progress
 from reconciliation_core import ReconciliationError, dump, rows
-from shipping_review import moment
+from shipping_review import moment, upload_day
 
 PRE = {'accepted': 0, 'picking': 1, 'packed': 2, 'label_ready': 3}
 AFTER = {
@@ -57,8 +56,36 @@ def validate(event, oid, p, rule, now):
     require(positive(event.get('revision')), 'revision')
     accepted = moment(event.get('accepted_at'), require_zone=True)
     require(accepted and accepted <= now, 'time')
+    uploaded = moment(event.get('uploaded_at'), require_zone=True)
+    if event.get('uploaded_at') is not None:
+        require(uploaded and uploaded <= accepted, 'time')
     status = event.get('status')
     require(isinstance(status, str) and (status in PRE or status in AFTER or status == 'rejected'), 'status')
+    # Manual portal codes can contradict a cached label or a historical dispatch time.
+    if is_cz:
+        require(not event.get('failMessage'), 'conflict')
+        if event.get('statusName'):
+            names = {
+                '已发货': {'shipped'},
+                '配送中': {'in_transit'},
+                '已签收': {'delivered'},
+                '待发货': PRE,
+                '已下单': PRE,
+                '拒收': {'refused'},
+                '退回': {'returning', 'returned'},
+            }
+            require(status in names.get(str(event['statusName']), ()), 'conflict')
+        require(not event.get('deliverTime') or status in AFTER, 'conflict')
+        if event.get('portal_status') is not None:
+            allowed = {
+                '5': PRE,
+                '10': PRE,
+                '60': {'shipped'},
+                '70': {'in_transit'},
+                '80': {'delivered'},
+                '90': {'refused', 'returning', 'returned'},
+            }
+            require(status in allowed.get(str(event['portal_status']), ()), 'conflict')
     tracking = event.get('tracking')
     require(tracking is None or (text_key(tracking) and tracking == tracking.upper()), 'tracking')
     if status in AFTER:
@@ -89,6 +116,8 @@ def validate(event, oid, p, rule, now):
             'cod',
             'revision',
             'accepted_at',
+            'uploaded_at',
+            'portal_status',
             'status',
             'tracking',
             'dispatched_at',
@@ -96,7 +125,7 @@ def validate(event, oid, p, rule, now):
         )
         if k in event
     }
-    planned = accepted.date() + timedelta(days=int(accepted.time() > time(15))) if is_cz else None
+    planned = upload_day(uploaded) if is_cz and uploaded else None
     return evidence, planned
 
 
@@ -163,6 +192,7 @@ def apply(conn, oid, p, e, day):
             require(latest['body_hash'] == digest(e), 'conflict')
             return 'repeat'
         require(old['accepted_at'] == e['accepted_at'] and old['status'] == p['status'], 'conflict')
+        require(old.get('uploaded_at') == e.get('uploaded_at'), 'conflict')
         if old['status'] in AFTER:
             require(
                 old['dispatched_at'] == e.get('dispatched_at')
@@ -213,7 +243,10 @@ def observe(conn, oid, ref, rule, event, *, now, unavailable=None):
             require(not unavailable, 'unavailable')
             e, day = validate(event, oid, p, rule, now)
             created = moment(order['date_created_gmt'])
-            require(created and moment(e['accepted_at'], require_zone=True) >= created, 'time')
+            require(
+                created and moment(e.get('uploaded_at') or e['accepted_at'], require_zone=True) >= created,
+                'time',
+            )
             result = apply(conn, oid, p, e, day)
             if result != 'stale':
                 conn.execute('DELETE FROM parcel_checks WHERE ref=?', (ref,))

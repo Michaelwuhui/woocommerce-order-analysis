@@ -1,4 +1,4 @@
-"""Generate minimal channel previews. No webhook, bot, image or queue is called."""
+"""Preview the existing WeCom site-manager groups only. No delivery transport."""
 
 import re
 from types import SimpleNamespace
@@ -18,9 +18,10 @@ def audience(conn, config, oid, key):
     target = targets.get(key)
     require(
         isinstance(target, dict)
-        and target.get('channel') in ('wecom', 'telegram', 'openbot')
+        and target.get('channel') == 'wecom'
+        and target.get('existing') is True
         and target.get('verified') is True
-        and target.get('audience') == 'internal',
+        and target.get('audience') == 'site_managers',
         'target',
     )
     sites = target.get('sites')
@@ -38,6 +39,18 @@ def audience(conn, config, oid, key):
         and len(set(members)) == len(members),
         'audience',
     )
+    # A shared group can include other site managers only when they also have
+    # full access to this order. Never infer management from an admin role.
+    managers = {}
+    for site in sorted(set(sites)):
+        matches = conn.execute(
+            """SELECT u.id FROM users u JOIN sites s ON TRIM(s.manager)=TRIM(u.name)
+                 WHERE s.id=? AND TRIM(s.manager)<>''""",
+            (site,),
+        ).fetchall()
+        require(len(matches) == 1, 'manager')
+        managers[site] = matches[0][0]
+    require(set(members) == set(managers.values()), 'manager')
     # A group is indivisible. Re-evaluate every recipient, even if a previous batch succeeded.
     for uid in sorted(members):
         profile = conn.execute('SELECT id,name,role,username FROM users WHERE id=?', (uid,)).fetchone()
@@ -46,7 +59,7 @@ def audience(conn, config, oid, key):
         _, parcels = visible(conn, user, config, oid)
     states = sorted((p['ref'], p['status']) for p in parcels)
     msg = dict(order_id=oid, status=progress(p['status'] for p in parcels), packages=len(parcels))
-    return digest(target), digest(states), msg
+    return digest([target, managers]), digest(states), msg
 
 
 def draft(conn, config, oid, target):

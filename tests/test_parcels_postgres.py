@@ -8,7 +8,7 @@ from threading import Barrier
 import pytest
 import db_backend
 from parcel_promise import Hold
-from parcel_seed import seed, place
+from parcel_seed import seed, place, reviewed
 from parcel_store import lab, reserve, release
 
 pytestmark = pytest.mark.skipif(
@@ -120,7 +120,9 @@ def test_changed_version_and_wrong_pool_leave_reservation_frozen(db, ctx):
     wrong = deepcopy(args)
     wrong[1]['packages']['limits']['61']['dpd_home']['pools'] = [ctx.cz]
     wrong[2]['31']['pool'] = ctx.cz
+    reviewed(db, ctx, wrong)
     assert reserve(db, *wrong)['reason'] == 'ownership'
+    reviewed(db, ctx, args)
     assert reserve(db, *args)['status'] == 'reserved'
     db.execute("UPDATE orders SET status='cancelled' WHERE id=?", (args[0],))
     assert reserve(db, *args)['reason'] == 'changed'
@@ -238,6 +240,8 @@ def receipt(ctx, ref, **kw):
         status='accepted',
     )
     fields.update(kw)
+    if cz:
+        fields.setdefault('uploaded_at', fields['accepted_at'])
     return fields
 
 
@@ -558,8 +562,7 @@ def add_member(db):
     )
 
 
-@pytest.mark.parametrize('channel', ['wecom', 'telegram', 'openbot'])
-def test_notice_generation_and_render_require_every_group_member(db, ctx, channel):
+def test_notice_generation_and_render_require_every_group_member(db, ctx):
     from parcel_notices import draft, render
 
     args = place(db, ctx, 8600)
@@ -567,7 +570,11 @@ def test_notice_generation_and_render_require_every_group_member(db, ctx, channe
     add_member(db)
     config = deepcopy(ctx.cfg)
     config['users'].append(65)
-    audience = dict(channel=channel, sites=[1], audience='internal', verified=True, members=[1, 65])
+    db.execute("UPDATE sites SET manager='Limited' WHERE id=1")
+    db.execute("UPDATE sites SET manager=(SELECT name FROM users WHERE id=1) WHERE id=2")
+    audience = dict(
+        channel='wecom', sites=[1, 2], audience='site_managers', existing=True, verified=True, members=[1, 65]
+    )
     config['targets'] = {'team': audience}
     with pytest.raises(Hold):
         draft(db, config, args[0], 'team')
@@ -577,7 +584,7 @@ def test_notice_generation_and_render_require_every_group_member(db, ctx, channe
     key = draft(db, config, args[0], 'team')
     assert {draft(db, config, args[0], 'team') for _ in range(3)} == {key}
     assert render(db, config, key) == dict(
-        preview_only=True, channel=channel, content=dict(order_id=args[0], status='reserved', packages=2)
+        preview_only=True, channel='wecom', content=dict(order_id=args[0], status='reserved', packages=2)
     )
     assert scalar(db, 'SELECT count(*) FROM order_notification_jobs') == 0
     db.execute('UPDATE oms_warehouse_user_permissions SET can_view=false WHERE user_id=65')
@@ -588,6 +595,10 @@ def test_notice_generation_and_render_require_every_group_member(db, ctx, channe
     with pytest.raises(Hold):
         render(db, config, key)
     audience['members'] = [1, 65]
+    db.execute("UPDATE sites SET manager='Changed' WHERE id=1")
+    with pytest.raises(Hold, match='manager'):
+        render(db, config, key)
+    db.execute("UPDATE sites SET manager='Limited' WHERE id=1")
     check(db, args, receipt(ctx, b))
     with pytest.raises(Hold):
         render(db, config, key)
@@ -604,6 +615,10 @@ def test_notice_generation_and_render_require_every_group_member(db, ctx, channe
         {'members': [1, 1]},
         {'sites': [2]},
         {'channel': 'email'},
+        {'channel': 'telegram'},
+        {'channel': 'openbot'},
+        {'existing': False},
+        {'audience': 'internal'},
         {'verified': False},
         {'audience': 'public'},
     ],
@@ -613,7 +628,10 @@ def test_unverified_groups_and_external_targets_do_not_get_drafts(db, ctx, overr
 
     args = place(db, ctx, 8622)
     reserve(db, *args)
-    dest = dict(channel='wecom', sites=[1], audience='internal', verified=True, members=[1])
+    db.execute("UPDATE sites SET manager=(SELECT name FROM users WHERE id=1) WHERE id=1")
+    dest = dict(
+        channel='wecom', sites=[1], audience='site_managers', existing=True, verified=True, members=[1]
+    )
     cfg = dict(ctx.cfg, targets={'team': dict(dest, **override)})
     with pytest.raises(Hold):
         draft(db, cfg, args[0], 'team')
@@ -713,3 +731,98 @@ def test_replay_does_not_unfreeze_after_shipment(db, ctx):
     assert inventory(db) == snapshot
     with pytest.raises(Hold):
         release(db, *args[:2])
+
+
+def test_split_review_requires_payer_reviewer_and_unchanged_order(db, ctx):
+    from parcel_store import approve_split
+
+    add_member(db)
+    args = place(db, ctx, reviewed_split=False)
+    before = inventory(db)
+    assert reserve(db, *args)['reason'] == 'split_review'
+    for uid, party, ref, reason in [
+        (1, None, 'LAB', 'freight_party'),
+        (1, ctx.pool, 'LAB', 'freight_party'),
+        (1, ctx.terms['our_party_id'], '', 'review_evidence'),
+        (65, ctx.terms['our_party_id'], 'LAB', 'reviewer'),
+    ]:
+        with pytest.raises(Hold, match=reason):
+            approve_split(db, *args, reviewer=actor(db, uid), freight_party=party, decision_ref=ref)
+    assert scalar(db, 'SELECT count(*) FROM parcel_split_reviews WHERE order_id=?', args[:1]) == 0
+    reviewed(db, ctx, args)
+    db.execute("UPDATE orders SET date_modified_gmt='2026-12-17T02:03:00' WHERE id=?", args[:1])
+    assert reserve(db, *args)['reason'] == 'split_review'
+    assert inventory(db) == before
+    assert scalar(db, 'SELECT count(*) FROM oms_fulfillments WHERE order_id=?', args[:1]) == 0
+    reviewed(db, ctx, args)
+    assert reserve(db, *args)['status'] == 'reserved'
+
+
+@pytest.mark.parametrize(
+    "change", [None, dict(confirmed=False), dict(routes=['62/inpost_home']), dict(evidence='')]
+)
+def test_split_warehouse_support_cannot_be_assumed(db, ctx, change):
+    args = deepcopy(place(db, ctx, reviewed_split=False))
+    packages = args[1]['packages']
+    if change is None:
+        del packages['cross_cod']
+    else:
+        packages['cross_cod'].update(change)
+    before = inventory(db)
+    assert reserve(db, *args)['reason'] == 'cross_capability'
+    with pytest.raises(Hold, match='cross_capability'):
+        reviewed(db, ctx, args)
+    assert inventory(db) == before
+
+
+def test_manual_portal_evidence_blocks_reservation_and_late_export(db, ctx):
+    from pathlib import Path
+    from parcel_preview import export
+
+    first = place(db, ctx, mode='locker')
+    second = place(db, ctx, woo=8002, mode='locker')
+    (ref,) = reserve(db, *second)['refs']
+    before = inventory(db)
+    db._raw.execute((Path(__file__).resolve().parents[1] / 'sql/cz02_review_receipts.sql').read_text('utf8'))
+    for oid in (first[0], second[0]):
+        db.execute(
+            """INSERT INTO cz02_review_receipts(account_key,warehouse_code,owner_key,
+                    receipt_ref,revision,site_order_key,accepted_at,service,status,currency,evidence_ref)
+                    VALUES ('lab-account','CZ02','huang_biao',?,1,?,now(),'inpost_locker','accepted','PLN','lab')""",
+            ('portal-' + oid, oid),
+        )
+    assert reserve(db, *first)['reason'] == 'manual_upload'
+    with pytest.raises(Hold, match='manual_upload'):
+        export(db, actor(db), ctx.cfg, second[0], ref, (10, 1500))
+    assert inventory(db) == before
+
+
+@pytest.mark.parametrize(
+    'change,reason',
+    [
+        (dict(portal_status=90, deliverTime='2026-12-17T09:30:00Z'), 'conflict'),
+        (dict(portal_status=5, statusName='已发货'), 'conflict'),
+        (dict(portal_status=60, statusName='退回'), 'conflict'),
+        (dict(portal_status=60, dispatch_proof=None), 'proof'),
+        (dict(portal_status=60, failMessage='lab'), 'conflict'),
+        (dict(uploaded_at='2026-12-17T07:00:01Z'), 'time'),
+        (dict(uploaded_at='2026-12-17T00:00:01Z'), 'time'),
+    ],
+)
+def test_portal_time_or_state_conflict_blocks_dispatch(db, ctx, change, reason):
+    args = place(db, ctx)
+    _, ref = reserve(db, *args)['refs']
+    snapshot = inventory(db)
+    assert check(db, args, dispatch(receipt(ctx, ref), **change)) == dict(status='hold', reason=reason)
+    assert inventory(db) == snapshot
+
+
+def test_cutoff_uses_upload_not_acceptance_or_missing_time(db, ctx):
+    args = place(db, ctx)
+    _, ref = reserve(db, *args)['refs']
+    event = receipt(ctx, ref, uploaded_at='2026-12-17T06:20:00Z', accepted_at='2026-12-17T07:10:00Z')
+    assert check(db, args, event)['planned_day'] == '2026-12-17'
+    assert check(db, args, dispatch(event, portal_status=60))['status'] == 'partially_shipped'
+    other = place(db, ctx, woo=8002)
+    _, ref = reserve(db, *other)['refs']
+    assert check(db, other, receipt(ctx, ref, uploaded_at=None)) == dict(status='reserved', planned_day=None)

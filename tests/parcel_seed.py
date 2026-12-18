@@ -69,7 +69,20 @@ def seed(c):
     return SimpleNamespace(cfg=cfg, terms=terms, pool=a, cz=b)
 
 
-def place(c, ctx, woo=8001, site=1, mode='split', quantity=1, **changes):
+def reviewed(c, ctx, args):
+    from parcel_store import approve_split
+
+    reviewer = c.execute('SELECT id,username,role,name FROM users WHERE id=1').fetchone()
+    approve_split(
+        c,
+        *args,
+        reviewer=SimpleNamespace(**dict(reviewer), is_authenticated=True),
+        freight_party=ctx.terms['our_party_id'],
+        decision_ref='LAB-APPROVED-' + args[0],
+    )
+
+
+def place(c, ctx, woo=8001, site=1, mode='split', quantity=1, *, reviewed_split=True, **changes):
     lab(c)
     row = sample(woo, site, mode, quantity)
     row.update(changes)
@@ -79,4 +92,7 @@ def place(c, ctx, woo=8001, site=1, mode='split', quantity=1, **changes):
     choices = {'31': choice(61, ctx.pool), '32': choice(62, ctx.cz)}
     if mode != 'split':
         choices = {'32' if mode == 'locker' else '31': choices['31' if mode == 'dpd' else '32']}
-    return oid, ctx.cfg['sites'][str(site)], choices
+    args = oid, ctx.cfg['sites'][str(site)], choices
+    if mode == 'split' and reviewed_split and 'shipping_lines' not in changes:
+        reviewed(c, ctx, args)
+    return args
