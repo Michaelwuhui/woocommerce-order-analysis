@@ -109,6 +109,15 @@ CREATE TABLE IF NOT EXISTS parcel_history_dispatch (
     tracking_hash text NOT NULL UNIQUE CHECK (length(tracking_hash) = 64)
 );
 
+-- One CZ02 InPost waybill across two independently committed workflows.
+-- A receipt and a history import cannot both acquire the same number.
+CREATE TABLE IF NOT EXISTS parcel_waybill_claims (
+    tracking_hash text PRIMARY KEY CHECK (length(tracking_hash) = 64),
+    history_order text UNIQUE REFERENCES parcel_history_dispatch(order_id),
+    parcel_ref text UNIQUE REFERENCES parcel_choices(ref),
+    CHECK ((history_order IS NULL) <> (parcel_ref IS NULL))
+);
+
 -- One audit record per successful decision in the synthetic desk. No addresses or waybills.
 CREATE TABLE IF NOT EXISTS parcel_desk_decisions (
     order_id text NOT NULL REFERENCES orders(id),

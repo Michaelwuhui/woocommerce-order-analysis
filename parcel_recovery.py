@@ -9,6 +9,7 @@ from parcel_history import restore
 from parcel_inventory import site_access
 from parcel_preview import can_export
 from parcel_promise import digest, positive, require
+from parcel_waybill import claim, package_conflicts, tracking_key
 from reconciliation_core import rows
 from sync_order_versions import decide, facts, revision
 
@@ -158,7 +159,7 @@ def _dispatch_keys(trace):
     if not trace.get('dispatched') or trace.get('problem'):
         return None
     receipt = trace['receipts']
-    return tuple(digest(['CZ02', name, receipt[name].upper()]) for name in ('reference', 'tracking'))
+    return digest(['CZ02', 'reference', receipt['reference'].upper()]), tracking_key(receipt['tracking'])
 
 
 def _check_prior_dispatches(conn, evidence):
@@ -174,8 +175,11 @@ def _check_prior_dispatches(conn, evidence):
     by_order = {r['order_id']: (r['reference_hash'], r['tracking_hash']) for r in prior}
     references_used = {a for a, _ in by_order.values()}
     waybills_used = {b for _, b in by_order.values()}
+    existing = package_conflicts(conn, {oid: evidence[oid]['receipts']['tracking'] for oid in pairs})
     for oid, pair in pairs.items():
-        if oid in by_order:
+        if oid in existing:
+            evidence[oid]['problem'] = '运单与已登记包裹重复，请核对原始凭证'
+        elif oid in by_order:
             if by_order[oid] != pair:
                 evidence[oid]['problem'] = '原客户参考号或运单已变化，请核对换号记录'
         elif pair[0] in references_used or pair[1] in waybills_used:
@@ -391,5 +395,6 @@ def confirm_recovery(conn, user, config, desk, site, tokens):
                     (row['oid'], *keys),
                 ).fetchone()
                 require(saved, 'changed')
+                claim(conn, keys[1], history_order=row['oid'])
             record(conn, user, row['oid'], 'restore', row['token'], 'verified', row['approval']['evidence'])
     return len(selected)

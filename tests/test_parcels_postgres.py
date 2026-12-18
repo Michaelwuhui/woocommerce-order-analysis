@@ -891,3 +891,80 @@ def test_two_sites_concurrently_claiming_one_manual_waybill(db, ctx, monkeypatch
             f"SELECT {key} FROM {table} WHERE {key} IN ('1-96801','1-96802','2-96801','2-96802')"
         )
         assert {r[0] for r in rows} == {f'{winner}-96801', f'{winner}-96802'}
+
+
+@pytest.mark.parametrize('first', ['history', 'receipt'])
+def test_history_and_receipt_compete_for_one_waybill(db, ctx, monkeypatch, first):
+    """Both readers pass their previews. A single unique key decides the commit."""
+    from threading import Event
+
+    import parcel_recovery
+    import parcel_waybill
+    from desk_cases import history, setup_desk
+    from psycopg.errors import SerializationFailure
+
+    monkeypatch.setenv('WOO_SYNC_VERSION_SITES', '1,2')
+    monkeypatch.setenv('WOO_PARCEL_HISTORY_GUARD', 'lab')
+    woo = 97811 if first == 'history' else 97821
+    desk = setup_desk(ctx)
+    history(desk, woo, upload='shipped')
+    args = place(db, ctx, woo, 2)
+    ref = reserve(db, *args)['refs'][1]
+    event = dispatch(receipt(ctx, ref), tracking=f'TRK1{woo}')
+    db.commit()
+    both_ready = Barrier(2, timeout=8)
+    committed = Event()
+    real_claim = parcel_waybill.claim
+
+    def overlap(c, key, **identity):
+        current = 'history' if identity.get('history_order') else 'receipt'
+        both_ready.wait()
+        if current != first:
+            assert committed.wait(timeout=8)
+        return real_claim(c, key, **identity)
+
+    monkeypatch.setattr(parcel_waybill, 'claim', overlap)
+    monkeypatch.setattr(parcel_recovery, 'claim', overlap)
+
+    def run(role):
+        c = db_backend.connect()
+        try:
+            if role == 'history':
+                c._raw.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+            lab(c)
+            c.execute("SET LOCAL statement_timeout='6s'")
+            if role == 'history':
+                params = c, actor(c), ctx.cfg, desk, 1
+                view = parcel_recovery.recovery(*params)
+                assert view['ready'] == 1
+                try:
+                    assert parcel_recovery.confirm_recovery(*params, [view['rows'][0]['token']]) == 1
+                except (SerializationFailure, Hold) as exc:
+                    if isinstance(exc, Hold):
+                        assert str(exc) == 'changed'
+                    c.rollback()
+                    return False
+                success = True
+            else:
+                result = check(c, args, event)
+                success = result['status'] == 'partially_shipped'
+                if not success:
+                    assert result == dict(status='hold', reason='duplicate')
+            c.commit()
+            if role == first:
+                committed.set()
+            return success
+        finally:
+            c.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(run, ('history', 'receipt'))) == [first == 'history', first == 'receipt']
+    assert scalar(db, 'SELECT count(*) FROM orders WHERE id=?', (f'1-{woo}',)) == int(first == 'history')
+    assert scalar(
+        db, "SELECT count(*) FROM inv_movements WHERE order_id=? AND movement_type='sale_out'", (args[0],)
+    ) == int(first == 'receipt')
+    assert scalar(
+        db, 'SELECT count(*) FROM parcel_waybill_claims WHERE history_order=? OR parcel_ref=?',
+        (f'1-{woo}', ref),
+    ) == 1
+    assert not scalar(db, 'SELECT count(*) FROM order_notification_jobs WHERE order_id=?', (args[0],))

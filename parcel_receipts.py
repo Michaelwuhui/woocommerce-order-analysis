@@ -12,6 +12,7 @@ from psycopg.errors import UniqueViolation
 import reconciliation_inventory as stock
 from parcel_promise import Hold, digest, minor, positive, require
 from parcel_store import lab, packages, source, stock_guard, update_progress
+from parcel_waybill import claim_receipt
 from reconciliation_core import ReconciliationError, dump, rows
 from shipping_review import moment, upload_day
 
@@ -223,6 +224,8 @@ def apply(conn, oid, p, e, day):
     status, prev = e['status'], p['status']
     stages = CZ02_PRE if e['warehouse'] == 'CZ02' else PRE
     require(not p['tracking_number'] or e.get('tracking') == p['tracking_number'], 'tracking')
+    if e['warehouse'] == 'CZ02' and e.get('tracking'):
+        claim_receipt(conn, ref, e['tracking'])
     require(
         prev == 'label_pending'
         or prev == status
