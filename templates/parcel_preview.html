@@ -12,6 +12,9 @@
                  'refused':'拒收','rejected':'仓库拒绝','returned':'已退回','returning':'退回中','exception':'需核查','cancelled':'已取消'} %}
 <main>
   <header><strong>订单系统　/　包裹核对</strong><span>本机测试</span></header>
+  {% if status=='hold' %}
+  <section class="summary"><div><small>内部待核　·　{{ order_id }}</small><h2>{{ reason }}</h2></div><b>暂停导单</b></section>
+  {% else %}
   <section class="summary">
     <div><small>母订单</small><h1>{{ order_id }}</h1><b>{{ labels.get(status,'待核实') }}</b></div>
     <div><small>独立包裹</small><strong>{{ parcels|length }}</strong></div>
@@ -20,6 +23,7 @@
   {% for p in parcels %}
   <article>
     <div class="row"><h2>{{ p.service }}</h2><b>{{ labels.get(p.status,'待核实') }}</b></div>
+    {% if p.planned_day %}<p>仓库计划处理日期　{{ p.planned_day }}（按北京受理时间计算）</p>{% endif %}
     <div class="row"><div><small>仓库 {{ p.warehouse }}　·　{{ p.count }} 件</small><code>{{ p.ref }}</code></div>
       <div class="amount"><small>本包代收 · PLN</small><strong>{{ p.cod }}</strong></div></div>
     <details><summary>查看配送选择与商品行</summary>
@@ -29,6 +33,7 @@
     {% if p.download %}<a href="{{ url_for('parcel_pilot_page',oid=order_id,ref=p.ref) }}">查看本包{% if p.service=='InPost 上门' %}字段预览{% else %}导单样本{% endif %}</a>{% endif %}
   </article>
   {% endfor %}
+  {% endif %}
   <footer>仅限合成订单。计划代收与实际回款分开核实。这里不会向仓库提交订单或发送通知。</footer>
 </main>
 </body></html>

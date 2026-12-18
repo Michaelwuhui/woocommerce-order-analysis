@@ -86,6 +86,9 @@
                     </div>
                     {% endif %}
                     <p>履约包裹 {{ row.packages }}　发货日志 {{ row.log_count }}　待同步日志 {{ row.pending_count }}</p>
+                    {% if parcel_links and row.oid in parcel_links %}
+                    <a href="{{ url_for('parcel_pilot_page', oid=row.oid) }}">逐包核对配送与代收</a>
+                    {% endif %}
                     {% for warehouse, carrier, status, stamp in row.package_details %}
                     <div class="parcel">包裹 {{ loop.index }} · {{ warehouse }} · {{ carrier }} · {{ status }}{% if stamp %}（{{ stamp.strftime('%m-%d %H:%M') }}）{% endif %}</div>
                     {% endfor %}

@@ -271,8 +271,67 @@ def packages(conn, oid, order, rule, *, reconciling=False):
             == (r['ref'], r['warehouse_id'], r['cod_minor'], r['service']),
             'changed',
         )
+        require(r['fulfillment_id'] == f"lab-{oid}-w{p['warehouse']}", 'mismatch')
         parcels.append(dict(p, **{k: r[k] for k in ('status', 'tracking_number', 'fulfillment_id')}))
+    verify_allocations(conn, oid, parcels)
     return parcels
+
+
+def verify_allocations(conn, oid, parcels):
+    """Check legacy OMS and lot counters again before releasing, printing or consuming."""
+    expected = defaultdict(Counter)
+    owners = {}
+    for p in parcels:
+        for line, quantity in p['items'].items():
+            key = (p['warehouse'], line)
+            owners[key] = p['pool']
+            expected[key]['quantity'] += quantity
+            state = p['status']
+            if state == 'cancelled':
+                expected[key]['cancelled'] += quantity
+            elif state in ('shipped', 'delivered', 'in_transit', 'returned', 'returning', 'refused'):
+                expected[key]['shipped'] += quantity
+            else:
+                require(
+                    state in ('label_pending', 'label_ready', 'accepted', 'picking', 'packed', 'rejected'),
+                    'status',
+                )
+                expected[key]['reserved'] += quantity
+    found = defaultdict(Counter)
+    for r in rows(
+        conn,
+        """SELECT f.warehouse_id,o.woo_line_item_id,i.allocated_qty,i.fulfilled_qty,i.cancelled_qty,
+                s.snapshot,s.quantity,s.reserved,s.shipped,b.qty_remaining,r.reserved AS lot_reserved,r.pool_id
+            FROM oms_fulfillments f JOIN oms_fulfillment_items i ON i.fulfillment_id=f.id
+            JOIN oms_order_items o ON o.id=i.order_item_id AND o.order_id=f.order_id
+            JOIN rec_sources s ON s.fulfillment_item_id=i.id AND s.order_id=f.order_id
+            JOIN inv_batches b ON b.id=s.batch_id AND b.warehouse_id=f.warehouse_id AND b.sku_id=i.sku_id
+            JOIN rec_batches r ON r.batch_id=b.id WHERE f.order_id=?
+            ORDER BY f.warehouse_id,i.sku_id,i.id,b.id FOR SHARE OF i,s""",
+        (oid,),
+    ):
+        key = r['warehouse_id'], r['woo_line_item_id']
+        require(
+            key in expected and r['pool_id'] == owners[key] == json.loads(r['snapshot'])['pool']['id'],
+            'ownership',
+        )
+        require(
+            (r['allocated_qty'], r['fulfilled_qty'], r['cancelled_qty'])
+            == (expected[key]['quantity'], expected[key]['shipped'], expected[key]['cancelled']),
+            'quantity',
+        )
+        require(0 <= r['reserved'] <= r['lot_reserved'] <= r['qty_remaining'], 'stock')
+        for field in ('quantity', 'reserved', 'shipped'):
+            found[key][field] += r[field]
+    require(
+        set(found) == set(expected)
+        and all(
+            found[key][field] == expected[key][field]
+            for key in found
+            for field in ('quantity', 'reserved', 'shipped')
+        ),
+        'quantity',
+    )
 
 
 def update_progress(conn, oid):

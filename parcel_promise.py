@@ -91,7 +91,13 @@ def destination(order, line, choice, rule, wid):
 
 def validate_limits(rule, wid, service, assignment, cod):
     cfg = rule['packages']['limits'][str(wid)][service]
-    require(cfg.get('country') == 'PL' and assignment['pool'] in cfg['pools'], 'pool')
+    require(
+        cfg.get('country') == 'PL'
+        and isinstance(cfg['pools'], list)
+        and clean(assignment['pool'])
+        and assignment['pool'] in cfg['pools'],
+        'pool',
+    )
     require(
         positive(assignment['grams'])
         and positive(cfg['max_grams'])
@@ -125,6 +131,8 @@ def promises(order, rule, assignments):
 def _promises(order, rule, assignments):
     require(order['source'] == rule['url'] and rule['packages']['scope'] == 'synthetic', 'scope')
     require(revision(order) and order['status'] == 'processing' and order['currency'] == 'PLN', 'status')
+    created = revision({'date_modified_gmt': order.get('date_created_gmt')})
+    require(created and created <= revision(order), 'time')
     require(
         not order.get('is_undelivered')
         and not order.get('is_problem_return')
@@ -143,7 +151,9 @@ def _promises(order, rule, assignments):
         )
     else:
         require(
-            order['payment_method'] in rule['packages']['prepaid']
+            isinstance(rule['packages']['prepaid'], list)
+            and order['payment_method']
+            and order['payment_method'] in rule['packages']['prepaid']
             and order.get('transaction_id')
             and revision({'date_modified_gmt': order.get('date_paid_gmt')}),
             'payment',

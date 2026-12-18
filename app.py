@@ -17663,6 +17663,9 @@ def shipping_review_page():
     conn = get_db_connection()
     try:
         review = load_report(conn, current_user, rules, request.args)
+        if app.testing and app.config.get('WOO_PARCEL_PILOT'):
+            from parcel_preview import related_links
+            review['parcel_links'] = related_links(conn, current_user, app.config['WOO_PARCEL_PILOT'], review['rows'])
     except PermissionError:
         return private('无核对权限', 403)
     except BadFilter as error:

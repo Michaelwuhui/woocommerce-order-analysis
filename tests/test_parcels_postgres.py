@@ -618,3 +618,98 @@ def test_unverified_groups_and_external_targets_do_not_get_drafts(db, ctx, overr
     with pytest.raises(Hold):
         draft(db, cfg, args[0], 'team')
     assert not scalar(db, 'SELECT count(*) FROM parcel_notice_drafts')
+
+
+def test_lot_discrepancy_blocks_files_debit_and_release(db, ctx):
+    from parcel_preview import export
+
+    args = place(db, ctx)
+    a, b = reserve(db, *args)['refs']
+    db.execute("UPDATE rec_sources SET reserved=0 WHERE order_id=? AND batch_id=502", (args[0],))
+    before = inventory(db)
+    with pytest.raises(Hold, match='quantity'):
+        release(db, *args[:2])
+    with pytest.raises(Hold, match='quantity'):
+        export(db, actor(db), ctx.cfg, args[0], a, (10, 1500))
+    with pytest.raises(Hold, match='quantity'):
+        check(db, args, dispatch(receipt(ctx, b)))
+    assert inventory(db) == before
+
+
+def test_internal_hold_and_delivery_plan_are_visible_without_pii(db, ctx):
+    from parcel_preview import preview
+
+    args = place(db, ctx, mode='locker')
+    db.execute("UPDATE orders SET meta_data='[]' WHERE id=?", (args[0],))
+    assert reserve(db, *args)['status'] == 'hold'
+    held = preview(db, actor(db), ctx.cfg, args[0])
+    assert held['status'] == 'hold' and not held['parcels'] and 'address' not in str(held)
+    another = place(db, ctx, 8099)
+    _, b = reserve(db, *another)['refs']
+    e = receipt(ctx, b, accepted_at='2026-12-17T15:00:01+08:00')
+    check(db, another, e, 'timeout')
+    assert preview(db, actor(db), ctx.cfg, another[0])['status'] == 'hold'
+    check(db, another, e)
+    data = preview(db, actor(db), ctx.cfg, another[0])
+    assert str(data['parcels'][1]['planned_day']) == '2026-12-18'
+    assert not data['parcels'][1]['download']
+
+
+def test_active_warehouse_permission_required_for_each_file(db, ctx):
+    from parcel_preview import export, preview
+
+    args = place(db, ctx)
+    a, b = reserve(db, *args)['refs']
+    add_member(db)
+    config = deepcopy(ctx.cfg)
+    config['users'].append(65)
+    db.execute(
+        'INSERT INTO oms_warehouse_user_permissions(user_id,warehouse_id,can_view,can_ship) VALUES(65,62,true,false)'
+    )
+    employee = actor(db, 65)
+    assert [i['download'] for i in preview(db, employee, config, args[0])['parcels']] == [True, False]
+    assert export(db, employee, config, args[0], a, (10, 1500))[1] == 'xlsx'
+    with pytest.raises(Hold):
+        export(db, employee, config, args[0], b, (10, 1500))
+    db.execute('UPDATE users SET can_ship=false WHERE id=65')
+    with pytest.raises(Hold):
+        export(db, employee, config, args[0], a, (10, 1500))
+
+
+def test_same_line_split_quantity_across_two_parcels(db, ctx):
+    from parcel_cases import sample
+
+    row = sample(quantity=2)
+    lines = row['shipping_lines']
+    lines[0]['instance_id'] = 2
+    for line in lines:
+        line['v2_promise']['items'] = {'21': 1}
+    args = place(db, ctx, shipping_lines=lines, line_items=row['line_items'][:1])
+    args[2]['31'] = args[2]['32']
+    a, b = reserve(db, *args)['refs']
+    before = inventory(db)[1][1]
+    one = receipt(ctx, a, service='inpost_home', pool=ctx.cz, account='lab-account', warehouse='CZ02')
+    assert check(db, args, dispatch(one))['status'] == 'partially_shipped'
+    assert inventory(db)[1] == (62, before - 1, 1, before - 1, 1)
+    assert check(db, args, dispatch(receipt(ctx, b)))['status'] == 'shipped'
+    assert inventory(db)[1] == (62, before - 2, 0, before - 2, 0)
+    assert check(db, args, dispatch(one))['status'] == 'repeat'
+
+
+def test_same_version_payment_dispute_cannot_silently_restore(db, history):
+    demo, run = history
+    assert (
+        run(db, [demo(), dict(demo(), date_paid_gmt='2020-02-01T13:45:00')])['1-8801']['reason'] == 'conflict'
+    )
+
+
+def test_replay_does_not_unfreeze_after_shipment(db, ctx):
+    args = place(db, ctx)
+    a, b = reserve(db, *args)['refs']
+    assert check(db, args, dispatch(receipt(ctx, b)))['status'] == 'partially_shipped'
+    snapshot = inventory(db)
+    args[2]['31']['grams'] += 10
+    assert reserve(db, *args)['reason'] == 'frozen'
+    assert inventory(db) == snapshot
+    with pytest.raises(Hold):
+        release(db, *args[:2])

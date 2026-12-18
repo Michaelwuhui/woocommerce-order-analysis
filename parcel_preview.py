@@ -15,7 +15,30 @@ from shipping_review_store import pilot, scope
 from sync_order_versions import revision
 
 
-def visible(conn, user, config, oid):
+def related_links(conn, user, config, page):
+    """Only link visible pilot records on the current, already scoped review page."""
+    lab(conn)
+    rules = pilot(user, config)
+    access, _ = scope(conn, user, rules)
+    ids = {
+        r['oid']
+        for r in page
+        if r['site'] in access
+        and set(access[r['site']]['allowed']) == set(map(int, rules[r['site']]['warehouses']))
+    }
+    if not ids:
+        return set()
+    return {
+        r[0]
+        for r in conn.execute(
+            """SELECT order_id FROM parcel_plans WHERE order_id=ANY(?)
+          UNION SELECT order_id FROM parcel_review WHERE order_id=ANY(?)""",
+            (sorted(ids), sorted(ids)),
+        )
+    }
+
+
+def authorized(conn, user, config, oid):
     """Require current site AND every warehouse before returning even a count."""
     lab(conn)
     require(re.fullmatch('[1-9][0-9]{0,15}-[1-9][0-9]{0,17}', oid), 'identity')
@@ -30,11 +53,20 @@ def visible(conn, user, config, oid):
                UNION SELECT warehouse_id FROM parcel_choices WHERE order_id=?""",
         (oid, oid),
     )
-    require(all_stores and all(r['warehouse_id'] in a['allowed'] for r in all_stores), 'scope')
+    require(
+        all_stores or (a['unassigned'] and set(a['allowed']) == set(map(int, rules[site]['warehouses']))),
+        'scope',
+    )
+    require(all(r['warehouse_id'] in a['allowed'] for r in all_stores), 'scope')
     _, order = source(conn, oid, rules[site])
     require(order['warehouse_id'] is None or order['warehouse_id'] in a['allowed'], 'scope')
-    parcels = packages(conn, oid, order, rules[site])
-    require(all(p['warehouse'] in a['allowed'] for p in parcels), 'scope')
+    return order, rules[site], a['allowed']
+
+
+def visible(conn, user, config, oid):
+    order, rule, allowed = authorized(conn, user, config, oid)
+    parcels = packages(conn, oid, order, rule)
+    require(all(p['warehouse'] in allowed for p in parcels), 'scope')
     return order, parcels
 
 
@@ -50,7 +82,38 @@ def can_export(conn, user, wid):
 
 
 def preview(conn, user, config, oid):
-    _, parcels = visible(conn, user, config, oid)
+    order, rule, allowed = authorized(conn, user, config, oid)
+    issue = conn.execute(
+        """SELECT reason FROM parcel_review WHERE order_id=?
+        UNION ALL SELECT c.reason FROM parcel_checks c JOIN parcel_choices p ON p.ref=c.ref
+        WHERE p.order_id=? ORDER BY reason LIMIT 1""",
+        (oid, oid),
+    ).fetchone()
+    if issue:
+        reason = {
+            'mapping': '商品与仓库的库存编号待核实',
+            'ownership': '货权或合同待核实',
+            'stock': '实物可用库存不足',
+            'batch_or_contract': '货权批次数量或合同待核实',
+            'unavailable': '仓库回读失败，保留预留并暂停重发',
+            'proof': '出库凭证不完整',
+            'amount': '包裹金额与付款条件不符',
+            'changed': '源站订单或配送配置有变化',
+            'service': '配送方式或地址待核实',
+            'split_cod': '跨仓代收尚未开放',
+        }.get(issue[0], '配送、货权或仓库凭证冲突')
+        return dict(order_id=oid, status='hold', reason=reason, parcels=[])
+    parcels = packages(conn, oid, order, rule)
+    require(all(p['warehouse'] in allowed for p in parcels), 'scope')
+    dates = {
+        r['ref']: r['planned_day']
+        for r in rows(
+            conn,
+            """SELECT h.ref,h.planned_day FROM parcel_receipt_heads h
+              JOIN parcel_choices p ON p.ref=h.ref WHERE p.order_id=?""",
+            (oid,),
+        )
+    }
     return dict(
         order_id=oid,
         status=progress(p['status'] for p in parcels),
@@ -62,10 +125,12 @@ def preview(conn, user, config, oid):
                 method=p['method'],
                 service=SERVICES[p['service']],
                 status=p['status'],
+                planned_day=dates.get(p['ref']),
                 count=sum(p['items'].values()),
                 cod=f"{Decimal(p['cod'])/100:.2f}",
                 items=p['items'],
                 download=can_export(conn, user, p['warehouse'])
+                and progress(q['status'] for q in parcels) != 'exception'
                 and (p['cod'] > 0 or p['service'] == 'inpost_home')
                 and p['status'] == 'label_pending'
                 and not p['tracking_number'],

@@ -57,6 +57,14 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
             try:
                 data, why = decide(group, None)
                 require(data, why)
+                require(
+                    all(
+                        digest(record) == digest(data)
+                        for record in group
+                        if revision(record) == revision(data)
+                    ),
+                    'conflict',
+                )
                 created = revision(dict(date_modified_gmt=data.get('date_created_gmt')))
                 require(
                     created
