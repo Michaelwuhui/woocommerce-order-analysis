@@ -76,12 +76,46 @@ def quote_inputs(shop, rule, raw):
     require(layout in LAYOUTS, 'fields')
     profile = checkout_profile(shop, rule, layout)
     if layout == 'classic':
+        require('shipping_address' not in raw and 'extensions' not in raw, 'fields')
         address = raw.get('shipping')
         locker = raw.get('paczkomat_id')
     else:
+        require('shipping' not in raw and 'paczkomat_id' not in raw, 'fields')
         address = raw.get('shipping_address')
         locker = (raw.get('extensions') or {}).get('pickup_point')
     return profile, address, locker
+
+
+def delivery_fields(service, address, locker):
+    """Canonical Woo shipping fields. Never transport a billing address or both target types."""
+    if service == 'inpost_locker':
+        require(isinstance(locker, str) and locker.strip(), 'locker')
+        return dict(shipping={'country': 'PL'}, meta_data=[dict(key='_paczkomat_id', value=locker)])
+    require(service in ('dpd_home', 'inpost_home') and isinstance(address, dict), 'address')
+    fields = ('first_name', 'last_name', 'country', 'city', 'postcode', 'address_1', 'address_2', 'state')
+    return dict(shipping={k: address[k] for k in fields if k in address}, meta_data=[])
+
+
+def restore_delivery(site, rule, shop, receipt):
+    """Recover test delivery fields only from the same site, schema and frozen selection."""
+    require(
+        shop.get('synthetic') is True and receipt['site'] == site and shop['order']['source'] == rule['url'],
+        'scope',
+    )
+    layout = receipt['layout']
+    raw = dict(shop['samples'][layout], layout=layout)
+    profile, address, locker = quote_inputs(shop, rule, raw)
+    method = receipt['method']
+    require(
+        digest(profile) == receipt['profile_hash']
+        and method in profile['rates']
+        and receipt['payment'] in profile['pay_by_rate'][method]
+        and rule['methods'].get(method) == receipt['service'],
+        'changed',
+    )
+    fields = delivery_fields(receipt['service'], address, locker)
+    require(digest(fields) == receipt['destination_hash'], 'changed')
+    return fields
 
 
 def totals(shop, subtotal, delivery, cod):
@@ -141,13 +175,14 @@ def offer(
         return dict(base, reason='缺少有效上门地址' if door else '缺少已核实的自提柜')
     method, instance = rate.rsplit(':', 1)
     sample = shop['order']
+    destination = delivery_fields(service, addr, locker)
     order = dict(
         sample,
         source=rule['url'],
         payment_method=values['payment'],
         line_items=lines,
-        shipping=addr if door else {'country': 'PL'},
-        meta_data=[] if door else [dict(key='_paczkomat_id', value=locker)],
+        shipping=destination['shipping'],
+        meta_data=destination['meta_data'],
         shipping_lines=[dict(id=1, method_id=method, instance_id=int(instance))],
         total=cost['due'],
         transaction_id=None if amount['cod'] else 'PREPAID-SAMPLE',
@@ -229,13 +264,14 @@ def offer(
             profile_hash=digest(shop['layouts'][values['layout']]),
             stock_hash=digest(versions),
             address_type='door' if door else 'locker',
-            destination_hash=digest(order['shipping'] if door else locker),
+            destination_hash=digest(destination),
         )
         base['version'] = digest([base['promise'], values, lines, mapped, shop, rule, versions])
     return base
 
 
-def simulate(c, site, rule, stores, shop, fields):
+def cart(shop, fields):
+    require(shop.get('synthetic') is True and shop.get('currency') == 'PLN', 'scope')
     values = inputs(shop, fields)
     result = dict(
         values=values,
@@ -246,12 +282,44 @@ def simulate(c, site, rule, stores, shop, fields):
         destinations=DESTINATIONS,
         eligible=False,
     )
-    require(shop.get('synthetic') is True and shop.get('currency') == 'PLN', 'scope')
+    for idx, item in enumerate(shop['catalog']):
+        n = values[f'q{idx}']
+        result['products'].append(dict(key=f'q{idx}', name=item['label'], price=money(item['price']), qty=n))
+    return result
+
+
+def customer_options(view):
+    """Project only service labels and amounts. No stock, evidence, tokens or warehouse identity."""
+    choices = []
+    for item in view['options']:
+        if item.get('allowed') is True:
+            choices.append(
+                dict(
+                    service=item['service'],
+                    fee=item['cost']['fee'],
+                    due=item['cost']['due'],
+                    cod=item['cost']['cod'],
+                )
+            )
+    if choices:
+        message = '目前可选的配送方式'
+    elif not any(p['qty'] for p in view['products']):
+        message = '请先选择商品数量。'
+    elif view['values']['destination'] == 'neither':
+        message = '请填写上门地址或选择自提柜，再核对配送方式。'
+    else:
+        message = '暂时无法确认整单配送，请核对收件信息和商品数量后重试。'
+    return dict(options=choices, message=message)
+
+
+def simulate(c, site, rule, stores, shop, fields):
+    result = cart(shop, fields)
+    values = result['values']
+    require(shop['order']['source'] == rule['url'], 'scope')
     lines = []
     subtotal = grams = 0
     for idx, item in enumerate(shop['catalog']):
         n = values[f'q{idx}']
-        result['products'].append(dict(key=f'q{idx}', name=item['label'], price=money(item['price']), qty=n))
         if n:
             require(positive(item['grams']) and positive(item['price']), 'packing')
             subtotal += item['price'] * n

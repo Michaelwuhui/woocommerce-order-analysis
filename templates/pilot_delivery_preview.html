@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>配送方式 · 客户预览</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='css/parcel_desk.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static',filename='css/pilot_workbench.css') }}">
+</head>
+<body>
+<main class="delivery">
+  <header>客户预览 <span class="lab">模拟结账</span></header>
+  <h1>配送方式</h1>
+  <p class="notice">{{ view.message }}</p>
+  {% for offer in view.options %}
+  <article>
+    <div class="row"><h2>{{ offer.service }}</h2><b>运费 {{ offer.fee }} PLN</b></div>
+    <div class="row item"><strong>订单合计 {{ offer.due }} PLN</strong>
+      <span>{% if offer.cod=='0.00' %}已预付，无需代收{% else %}货到付款 {{ offer.cod }} PLN{% endif %}</span>
+    </div>
+  </article>
+  {% endfor %}
+  <footer>仅供预览。返回上一页可继续核对。</footer>
+</main>
+</body>
+</html>

@@ -13,7 +13,7 @@ from parcel_notices import audience, draft, render
 from parcel_promise import Hold, digest, require
 from parcel_recovery import operator, snapshot
 from reconciliation_core import dump, rows
-from pilot_checkout import simulate
+from pilot_checkout import cart, customer_options, restore_delivery, simulate
 from pilot_controls import admin, ceiling, controls, issues, restrict, handoff, coordinator
 
 
@@ -123,8 +123,12 @@ def notices(ctx):
 
 
 def page(ctx, section, query):
-    if section == 'checkout':
+    if section == 'cart':
+        return cart(ctx.opts['shop'], query)
+    if section in ('checkout', 'customer'):
         view = simulate(ctx.c, ctx.site, ctx.rule, ctx.stores, ctx.opts['shop'], query)
+        if section == 'customer':
+            return customer_options(view)
         for offer in view['options']:
             if offer['allowed']:
                 offer['token'] = digest([ctx.user.id, offer['version'], offer['rate']])
@@ -184,6 +188,7 @@ def submit(ctx, section, view, form):
     require(len(matches) == 1, 'changed')
     chosen = matches[0]
     if section == 'checkout':
+        restore_delivery(ctx.site, ctx.rule, ctx.opts['shop'], chosen['promise'])
         record(ctx, 'checkout', chosen['version'], chosen['promise'])
         return '模拟承诺已保存，未创建订单或占用库存。'
     if section == 'notice':
@@ -198,7 +203,8 @@ def submit(ctx, section, view, form):
 def response(app, c, user, site, section):
     writing = request.method == 'POST'
     try:
-        require(section in SECTIONS and enabled(app), 'scope')
+        preview = section in ('cart', 'customer')
+        require((section in SECTIONS or (preview and not writing)) and enabled(app), 'scope')
         c._raw.execute(
             'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE'
             if writing
@@ -219,6 +225,8 @@ def response(app, c, user, site, section):
             )
             form = fields(FORM_KEYS)
         data = page(ctx, section, request.args.to_dict())
+        if section == 'customer':
+            return make_response(render_template('pilot_delivery_preview.html', view=data))
         if writing:
             msg = submit(ctx, section, data, form)
             c.commit()
@@ -227,7 +235,7 @@ def response(app, c, user, site, section):
                 url_for('warehouse_lab_page', section=section, site=site, **request.args.to_dict()), code=303
             )
         flash = session.pop('workbench_message', None)
-        if ctx.review:
+        if ctx.review and not preview:
             session.setdefault('parcel_desk_csrf', secrets.token_urlsafe(32))
         from pilot_care import finance
 
@@ -238,6 +246,8 @@ def response(app, c, user, site, section):
                 'pilot_workbench.html',
                 site=site,
                 section=section,
+                title='修改模拟购物车' if section == 'cart' else SECTIONS[section],
+                query=request.args.to_dict() if section in ('cart', 'checkout') else {},
                 sections={k: v for k, v in SECTIONS.items() if visible.get(k, True)},
                 view=data,
                 review=ctx.review,
@@ -252,9 +262,13 @@ def response(app, c, user, site, section):
             return make_response('没有可用的演练页面。', 404)
         return make_response('未保存。请核对选择、凭证和最新状态后重新操作。', 409)
     except (DeadlockDetected, LockNotAvailable, SerializationFailure, UniqueViolation):
+        if section == 'customer':
+            return make_response('暂时无法确认配送，请稍后重试。', 503)
         return make_response('记录已变化或正在处理，未重复保存。', 409)
     except Exception as exc:
         app.logger.warning('Pilot preview unavailable (%s)', type(exc).__name__)
+        if section == 'customer':
+            return make_response('暂时无法确认配送，请稍后重试。', 503)
         return make_response('演练暂不可用，未发起外部操作。', 503)
     finally:
         c.rollback()

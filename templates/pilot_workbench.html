@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ sections[section] }} · 仓配演练</title>
+<title>{{ title }} · 仓配演练</title>
 <link rel="stylesheet" href="{{ url_for('static',filename='css/parcel_desk.css') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='css/pilot_workbench.css') }}"></head>
 <body>
@@ -16,11 +16,11 @@
 <main>
 <header><span>仓配演练　/　站点 {{ site }}</span><span class="lab">隔离试验</span></header>
 <nav>{% for slug,title in sections.items() %}<a {% if section==slug %}aria-current="page"{% endif %} href="{{ url_for('warehouse_lab_page',section=slug,site=site) }}">{{ title }}</a>{% endfor %}</nav>
-<div class="mast"><h1>{{ sections[section] }}</h1><a href="{{ url_for('shipping_review_page',site=site) }}">返回仓配核对</a></div>
+<div class="mast"><h1>{{ title }}</h1><a href="{{ url_for('shipping_review_page',site=site) }}">返回仓配核对</a></div>
 {% if result %}<p class="notice success">{{ result }}</p>{% endif %}
-{% if section=='checkout' %}
+{% if section=='cart' %}
 <article>
-<form method="get">
+<form method="get" action="{{ url_for('warehouse_lab_page',site=site,section='checkout') }}">
 <div class="choices">
 {% for key,title,opts in [('layout','结账方式',view.layouts),('payment','付款方式',view.payments),('destination','模拟收件资料',view.destinations)] %}
 <label>{{ title }}<select name="{{ key }}">{% for code,label in opts.items() %}<option value="{{ code }}" {% if view['values'][key]==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
@@ -30,6 +30,20 @@
 <input aria-label="{{ item.name }}的购买数量" type="number" name="{{ item.key }}" value="{{ item.qty }}" min="0" max="999" required></label>{% endfor %}
 <button type="submit">重算配送与库存</button>
 </form>
+</article>
+{% elif section=='checkout' %}
+<article>
+<div class="row">
+<h2>{{ view.layouts[view['values'].layout] }} · {{ view.payments[view['values'].payment] }}</h2>
+<span>{{ view.destinations[view['values'].destination] }}</span>
+</div>
+{% for item in view.products if item.qty %}
+<div class="row item"><strong>{{ item.name }}</strong><span>{{ item.price }} PLN × {{ item.qty }}</span></div>
+{% else %}<p>还没有选择商品。</p>{% endfor %}
+<div class="row item">
+<a href="{{ url_for('warehouse_lab_page',site=site,section='cart',**query) }}">修改数量、付款或收件资料</a>
+<a href="{{ url_for('warehouse_lab_page',site=site,section='customer',**query) }}">预览客户可选配送 →</a>
+</div>
 {% if view.profile %}<small>样本站点　{{ view.profile.version }}　·　{{ view.profile.delivery }} {{ view.profile.delivery_version }}　·　{{ view.profile.gateway }} {{ view.profile.gateway_version }}</small>{% endif %}
 </article>
 <p class="notice">{{ view.message }}</p>
@@ -50,7 +64,7 @@
 <small>包装后 {{ offer.promise.grams }} 克　·　{{ offer.promise.mm | join(' × ') }} 毫米</small>
 <div class="totals"><small>商品 {{ offer.cost.goods }}　优惠 −{{ offer.cost.discount }}　税费 +{{ offer.cost.tax }}　运费 +{{ offer.cost.fee }}</small>
 <strong>合计 {{ offer.cost.due }} PLN　·　代收 {{ offer.cost.cod }} PLN</strong></div>
-<small>仅保存本次计算结果。修改数量、配送或付款选项后，请先重算。</small>
+<small>只保存上方购物车的模拟结果，提交时再次核对库存和费用。</small>
 {{ confirm(offer.token,'核对并保存 ' ~ (view.products|sum(attribute='qty')) ~ ' 件 · ' ~ offer.cost.due ~ ' PLN') }}
 {% endif %}
 </article>
