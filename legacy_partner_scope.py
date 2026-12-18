@@ -156,6 +156,18 @@ def rewrite_orders_sql_for_legacy_partner(sql: str, code_spans_fn=None, *, param
 
     schema = "public." if postgres else "main."
     table = match["table"].lower()
+    statements = schema + "legacy_partner_statement_access"
+    if postgres and uid == 18:
+        # Keep the same ceiling even if the preceding view version is restored.
+        statements = (
+            f"(SELECT s.* FROM {statements} s "
+            f"JOIN {schema}legacy_partner_statement_evidence e "
+            "ON e.user_id=s.user_id AND e.statement_id=s.id AND e.partner_id=s.partner_id "
+            f"JOIN {schema}legacy_partner_statement_manifest m ON m.statement_id=s.id "
+            "AND e.header_sha256=m.header_sha256 AND e.rows_sha256=m.rows_sha256 "
+            "AND e.snapshot_rows=m.snapshot_rows "
+            "WHERE s.snapshot_count IS NULL OR e.allow_details)"
+        )
     if table == "orders":
         inner = (
             f"SELECT {_ORDER_FIELDS} FROM {schema}{LEGACY_VISIBLE_ORDERS_VIEW} "
@@ -174,6 +186,15 @@ def rewrite_orders_sql_for_legacy_partner(sql: str, code_spans_fn=None, *, param
                           "substr(v.date_created,6,2) AS period_month")
             criteria = (f"u.can_view_reconciliation AND EXISTS (SELECT 1 FROM {schema}partner_users pu "
                         "WHERE pu.user_id = a.user_id AND pu.partner_id = a.partner_id)")
+            if postgres and uid == 18:
+                # A header-only allowance must never imply order-level finance access.
+                criteria += (
+                    f" AND EXISTS (SELECT 1 FROM {statements} st "
+                    f"JOIN {schema}reconciliation_statement_orders so ON so.statement_id=st.id "
+                    "WHERE st.user_id=a.user_id AND st.partner_id=a.partner_id "
+                    "AND st.snapshot_count IS NOT NULL AND so.order_id=a.order_id "
+                    "AND so.date_created=a.date_created)"
+                )
         inner = (
             f"SELECT {fields}{projection} FROM {schema}{LEGACY_VISIBLE_ORDERS_VIEW} v "
             f"JOIN {schema}legacy_partner_order_access a ON a.order_id = v.id "
@@ -181,13 +202,13 @@ def rewrite_orders_sql_for_legacy_partner(sql: str, code_spans_fn=None, *, param
         )
     elif table == "reconciliation_statements":
         snapshot = "snapshot_count" if postgres else "total_orders AS snapshot_count"
-        inner = (f"SELECT {_STATEMENT_FIELDS},{snapshot} FROM {schema}legacy_partner_statement_access "
+        inner = (f"SELECT {_STATEMENT_FIELDS},{snapshot} FROM {statements} AS scoped_statements "
                  f"WHERE user_id={uid}")
     else:
         available = " AND snapshot_count IS NOT NULL" if postgres else ""
         inner = (
             f"SELECT {_SNAPSHOT_FIELDS} FROM {schema}reconciliation_statement_orders "
-            f"WHERE statement_id IN (SELECT id FROM {schema}legacy_partner_statement_access WHERE user_id={uid}{available})"
+            f"WHERE statement_id IN (SELECT id FROM {statements} AS scoped_statements WHERE user_id={uid}{available})"
         )
     alias = match["alias"] or f" AS {table}"
     return f"{match['head']}({inner}){alias}{match['tail']}"

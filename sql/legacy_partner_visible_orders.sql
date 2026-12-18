@@ -184,7 +184,9 @@ WHERE pu.user_id IN (10, 11, 18)
   AND pg_input_is_valid(st.created_at, 'timestamp') AND pg_input_is_valid(st.updated_at, 'timestamp')
   AND replace(st.created_at, 'T', ' ') < '2026-12-16 11:00:00'
   AND replace(st.updated_at, 'T', ' ') < '2026-12-16 11:00:00'
-  AND ((ev.statement_id IS NULL AND rights.complete AND st.total_orders=m.snapshot_rows)
+  -- The historical order reader (18) cannot gain financial scope from
+  -- a newly assigned partner link or a complete month of visible orders.
+  AND ((ev.statement_id IS NULL AND pu.user_id IN (10,11) AND rights.complete AND st.total_orders=m.snapshot_rows)
        OR (ev.partner_id=st.partner_id AND ev.header_sha256=m.header_sha256
            AND ev.rows_sha256=m.rows_sha256 AND ev.snapshot_rows=m.snapshot_rows
            AND (NOT ev.allow_details OR rights.complete)));
