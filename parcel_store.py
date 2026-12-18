@@ -32,18 +32,19 @@ def identity(conn, oid, rule):
     return site, woo
 
 
-def source(conn, oid, rule):
-    site, woo = identity(conn, oid, rule)
-    result = conn.execute(
-        """
+# Keep the same fields for frozen-plan verification in the read-only stock view.
+ORDER_SELECT = """
         SELECT id,woo_id,source,date_created_gmt,date_modified_gmt,date_modified,status,currency,total::text AS total,
                payment_method,date_paid,date_paid_gmt,transaction_id,set_paid,warehouse_id,shipping,billing,
                meta_data,shipping_lines,line_items,refunds,is_undelivered,is_problem_return,
                delivery_confirmed,carrier_status,order_key,customer_note
-        FROM orders WHERE id=? AND source=? AND woo_id=? FOR UPDATE
-    """,
-        (oid, rule['url'], woo),
-    ).fetchone()
+        FROM orders WHERE id=? AND source=? AND woo_id=?
+    """
+
+
+def source(conn, oid, rule):
+    site, woo = identity(conn, oid, rule)
+    result = conn.execute(ORDER_SELECT + ' FOR UPDATE', (oid, rule['url'], woo)).fetchone()
     require(result, 'identity')
     return site, dict(result)
 
@@ -352,7 +353,7 @@ def packages(conn, oid, order, rule, *, reconciling=False):
     return parcels
 
 
-def verify_allocations(conn, oid, parcels):
+def verify_allocations(conn, oid, parcels, *, read_only=False):
     """Check legacy OMS and lot counters again before releasing, printing or consuming."""
     expected = defaultdict(Counter)
     owners = {}
@@ -382,7 +383,8 @@ def verify_allocations(conn, oid, parcels):
             JOIN rec_sources s ON s.fulfillment_item_id=i.id AND s.order_id=f.order_id
             JOIN inv_batches b ON b.id=s.batch_id AND b.warehouse_id=f.warehouse_id AND b.sku_id=i.sku_id
             JOIN rec_batches r ON r.batch_id=b.id WHERE f.order_id=?
-            ORDER BY f.warehouse_id,i.sku_id,i.id,b.id FOR SHARE OF i,s""",
+            ORDER BY f.warehouse_id,i.sku_id,i.id,b.id"""
+        + ('' if read_only else ' FOR SHARE OF i,s'),
         (oid,),
     ):
         key = r['warehouse_id'], r['woo_line_item_id']

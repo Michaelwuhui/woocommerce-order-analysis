@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>库存核对 · {{ oid }}</title>
+  <link rel="stylesheet" href="{{ url_for('static',filename='css/parcel_inventory.css') }}">
+</head>
+<body>
+{% macro num(n) -%}{{ n if n is not none else '待核' }}{%- endmacro %}
+<main>
+  <header><span>订单系统　/　库存与仓配</span><span class="mode">隔离预览 · 只读</span></header>
+  <section class="heading">
+    <div><h1>订单库存核对</h1><p>站点 {{ site }}<i></i>订单 {{ oid }}</p></div>
+    <div class="clock">{{ stamp }} <br>北京时间</div>
+  </section>
+  {% if warning %}
+    <article class="warning"><h2>暂停估算</h2><p>{{ warning }}</p></article>
+  {% else %}
+  {% if review %}<p class="warning">订单仍有待核事项。以下仅供查库存，请先在包裹页核对处理原因。</p>{% endif %}
+  <div class="intro">
+    <strong>{{ services|join(' / ') }}</strong>　·　
+    {% if assigned %}按已分配的包裹核对。已预留和已出库件数抵减本单需求。
+    {% else %}按客户所选配送方式列出候选仓。每个货盘单独比较整单需求，不跨仓凑数。{% endif %}
+  </div>
+  {% for row in lines %}
+    {% set inbound=row.incoming %}
+    <article>
+      <div class="title">
+        <div><span class="sku">{{ row.sku }}</span><h2>{{ row.warehouse }}<i></i>{{ row.pool or '货权待核' }}</h2></div>
+        {% if row.reason %}<b class="badge amber">数量待核</b>
+        {% elif row.short %}<b class="badge red">还缺 {{ row.short }} 件</b>
+        {% elif row.sent==row.qty %}<b class="badge">已出库</b>
+        {% elif row.own %}<b class="badge">已足额预留</b>
+        {% else %}<b class="badge">数量足够</b>{% endif %}
+      </div>
+      <div class="metrics">
+        <div><small>本单需求</small><strong>{{ row.qty }}</strong></div>
+        <div><small>本单已出库</small><strong>{{ row.sent }}</strong></div>
+        <div><small>本单已预留</small><strong>{{ row.own }}</strong></div>
+        <div class="accent"><small>可新增预留</small><strong>{{ num(row.available) }}</strong></div>
+      </div>
+      {% if row.reason %}<p class="warning">{{ row.reason }}。核清前不估算可用量和缺口。</p>
+      {% elif row.short %}<p class="alert">现有货盘不足。请备货负责人核实补货计划，调拨在途不能用于本次预留。</p>
+      {% endif %}
+      <details open>
+        <summary>可用量怎么算</summary>
+        <div class="formula">
+          <span>在库 <b>{{ num(row.on_hand) }}</b></span><span>− 全部预留 <b>{{ num(row.reserved) }}</b></span>
+          <span>= 未预留 <b>{{ num(row.free) }}</b></span>
+        </div>
+        {% if row.available is not none %}
+        <p>未预留中扣除其他货权 {{ row.other }} 件、未选批次 {{ row.excluded }} 件、过期 {{ row.expired }} 件，本货盘可新增预留 <strong>{{ row.available }} 件</strong>。</p>
+        {% endif %}
+      </details>
+      <details open>
+        <summary>在途与收货差异 <span>按仓库和商品统计</span></summary>
+        {% if inbound.conflicts %}<p class="warning">有 {{ inbound.conflicts }} 张单据的收货数量或状态不符，已从以下数字中排除。</p>{% endif %}
+        {% if inbound.count %}
+        <dl>
+          <div><dt>调拨在途</dt><dd>{{ inbound.transit }}</dd></div>
+          <div><dt>补货待收</dt><dd>{{ inbound.ordered }}</dd></div>
+          <div><dt>其中待审核</dt><dd>{{ inbound.pending }}</dd></div>
+          <div><dt>累计良品实收</dt><dd>{{ inbound.good }}</dd></div>
+          <div><dt>累计破损</dt><dd>{{ inbound.damaged }}</dd></div>
+          <div><dt>累计少收</dt><dd>{{ inbound.missing }}</dd></div>
+        </dl>
+        <p>待审核已含在前两项中。良品按审核记录统计，不重复加到库存。不同货盘可能共用同一组收货记录。</p>
+        {% else %}<p>当前范围暂无调拨或补货记录。</p>{% endif %}
+      </details>
+    </article>
+  {% endfor %}
+  {% endif %}
+  <footer>这里只比较测试库的库存数量，发货前仍需核实配送、箱规、代收和授权。本页不会预留、改派、发货或推送库存。</footer>
+</main>
+</body>
+</html>

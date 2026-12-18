@@ -46,6 +46,7 @@
   </article>
   {% endfor %}
   {% endif %}
+  {% if stock_link %}<p><a href="{{ url_for('parcel_inventory_page',oid=order_id) }}">查看本单库存、预留与收货差异 →</a></p>{% endif %}
   <footer>仅限合成订单。计划代收与实际回款分开核实。这里不会向仓库提交订单或发送通知。</footer>
 </main>
 </body></html>

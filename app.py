@@ -17623,6 +17623,16 @@ def _manual_partner_only_warehouse_scope(conn, user_id, permission='can_view'):
         for row in allowed
     )
 
+@app.route('/shipping/stock-review/<oid>')
+@login_required
+@shipping_view_required
+def parcel_inventory_page(oid):
+    if not app.testing or not app.config.get('WOO_PARCEL_PILOT'):
+        return '未开放此入口', 404
+    from parcel_inventory import response
+    return _private_parcel_response(response(app, get_db_connection(), current_user, oid))
+
+
 @app.route('/shipping/pilot/<oid>',defaults={'ref':None})
 @app.route('/shipping/pilot/<oid>/<ref>')
 @login_required
@@ -17632,6 +17642,10 @@ def parcel_pilot_page(oid, ref):
         return '未开放此入口', 404
     from parcel_preview import response
     result = response(app, get_db_connection(), current_user, oid, ref, get_big_order_thresholds)
+    return _private_parcel_response(result)
+
+
+def _private_parcel_response(result):
     result.headers['Cache-Control'] = 'private, no-store'
     result.headers['Referrer-Policy'] = 'no-referrer'
     result.headers['X-Content-Type-Options'] = 'nosniff'

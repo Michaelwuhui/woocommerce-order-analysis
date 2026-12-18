@@ -225,7 +225,11 @@ def response(app, conn, user, oid, ref, thresholds):
         if ref:
             file, ext, mime = export(conn, user, config, oid, ref, thresholds(conn))
             return send_file(file, as_attachment=True, mimetype=mime, download_name=f'{ref}.{ext}')
-        return make_response(render_template('parcel_preview.html', **preview(conn, user, config, oid)))
+        from parcel_inventory import permitted
+
+        page = preview(conn, user, config, oid)
+        page['stock_link'] = permitted(conn, user, config, oid)
+        return make_response(render_template('parcel_preview.html', **page))
     except (Hold, PermissionError):
         return make_response('无可用的测试包裹', 404)
     except Exception as error:

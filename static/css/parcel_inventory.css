@@ -1,0 +1,51 @@
+* { box-sizing:border-box }
+body { margin:0; color:#143345; font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif; background:#f2f6f8 }
+main { width:min(880px,92%); margin:26px auto 56px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+header,.heading,.title,.formula { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+header { color:#506978; font-size:14px; font-weight:600 }
+.mode,.badge,.sku { border-radius:6px; padding:4px 10px; font-size:13px; font-weight:600; white-space:normal }
+.sku { display:inline-block; padding:1px 8px; background:#e9eff4; font:600 13px/1.7 ui-monospace,monospace; max-width:100% }
+.mode,.amber,.warning { background:#fff0ce; color:#805013 }
+h1,h2,p { margin:0 }
+h1 { font-size:26px; letter-spacing:.025em }
+h2 { font-size:19px; margin-top:4px }
+.heading { margin:18px 0 14px; padding:20px 26px; border-radius:16px; color:white; background:#14384d }
+.heading p,.clock { margin-top:2px; color:#cbe2ea }
+.clock { text-align:right; font-size:13px }
+i { display:inline-block; width:4px; height:4px; border-radius:50%; vertical-align:middle; margin:0 .65em; background:currentColor; opacity:.55 }
+.intro,footer,details p { color:#506775; font-size:14px }
+article { padding:21px 26px; border-radius:16px; background:white; border:1px solid #dce6ed; margin:13px 0 }
+.title>div { max-width:100% }
+.badge { color:#006552; background:#e0f5ec; font-size:15px }
+.badge.red,.alert { background:#fcebe6; color:#9a351f }
+.badge.amber { background:#fff0ce; color:#805013 }
+.metrics,dl { display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:#dee8ec; border:1px solid #dee8ec; border-radius:11px; overflow:hidden; margin:16px 0 }
+.metrics div,dl div { background:#f5f8fa; padding:12px 16px }
+.metrics strong { display:block; font-size:27px; font-weight:650 }
+.metrics .accent { background:#e1f3ef; color:#035f51 }
+small,dt { font-size:14px }
+.alert,p.warning { padding:10px 14px; margin:11px 0; border-radius:7px; font-size:14px }
+details { border-top:1px solid #e2eaf0; padding:12px 0 5px }
+summary { cursor:pointer; font-weight:650; padding:3px 0; color:#20596d }
+summary:focus-visible { outline:2px solid #078478 }
+summary span { font-size:13px; color:#556d7b; margin-left:8px; font-weight:400 }
+.formula { justify-content:flex-start; padding-top:8px; gap:8px 19px }
+.formula b { padding-left:3px }
+details p { margin:7px 0 5px }
+dl { grid-template-columns:repeat(3,1fr); margin:9px 0 6px }
+dl div { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; padding:9px 15px }
+dd { margin:0; font-size:18px; font-weight:650 }
+footer { margin-top:16px }
+@media(max-width:620px){
+ main { margin-top:16px }
+ .heading,article { padding:16px }
+ h1 { font-size:23px }
+ h2 { font-size:17px }
+ .clock { text-align:left }
+ .clock br { display:none }
+ .metrics,dl { grid-template-columns:repeat(2,1fr) }
+ .metrics div,dl div { padding:9px 11px }
+ .metrics strong { font-size:23px }
+ dt,small { font-size:13px }
+ .formula { gap:5px 10px; font-size:14px }
+}
