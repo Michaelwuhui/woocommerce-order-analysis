@@ -49,6 +49,24 @@ CREATE TABLE IF NOT EXISTS parcel_choices (
     UNIQUE (order_id, shipping_line)
 );
 
+-- Insert before sending. A crash or an uncertain response leaves the reference occupied.
+CREATE TABLE IF NOT EXISTS cz02_submissions (
+    ref text PRIMARY KEY REFERENCES parcel_choices(ref),
+    order_id text NOT NULL UNIQUE REFERENCES parcel_plans(order_id),
+    account_key text NOT NULL,
+    invoice_code text NOT NULL,
+    reviewed_by bigint NOT NULL REFERENCES users(id),
+    review_hash text NOT NULL,
+    amount_minor bigint NOT NULL CHECK (amount_minor>=0),
+    channel_code text NOT NULL,
+    locker text,
+    tracking text,
+    result text NOT NULL CHECK (result IN ('pending','created','unknown','rejected','verified')),
+    claimed_at timestamptz NOT NULL,
+    UNIQUE(account_key,invoice_code),
+    UNIQUE(account_key,tracking)
+);
+
 CREATE TABLE IF NOT EXISTS parcel_receipt_heads (
     ref text PRIMARY KEY REFERENCES parcel_choices(ref),
     account_key text NOT NULL,

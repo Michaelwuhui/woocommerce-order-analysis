@@ -83,6 +83,22 @@ def can_export(conn, user, wid):
 
 def preview(conn, user, config, oid):
     order, rule, allowed = authorized(conn, user, config, oid)
+    submission = None
+    cz = rule.get('cz02')
+    if (
+        cz
+        and cz['warehouse'] in allowed
+        and can_export(conn, user, cz['warehouse'])
+        and conn.execute("SELECT to_regclass('public.cz02_submissions')").fetchone()[0]
+    ):
+        info = conn.execute(
+            """SELECT s.invoice_code,s.result FROM cz02_submissions s
+            JOIN parcel_choices p ON p.ref=s.ref AND p.order_id=s.order_id
+            WHERE s.order_id=? AND s.account_key=? AND p.warehouse_id=?""",
+            (oid, cz['account'], cz['warehouse']),
+        ).fetchone()
+        if info:
+            submission = dict(info)
     issue = conn.execute(
         """SELECT reason FROM parcel_review WHERE order_id=?
         UNION ALL SELECT c.reason FROM parcel_checks c JOIN parcel_choices p ON p.ref=c.ref
@@ -106,8 +122,13 @@ def preview(conn, user, config, oid):
             'manual_upload': '已有仓库记录，请查原客户参考号，暂停重复上传',
             'priority': '有多个可行货盘，优先顺序待确认',
             'tracking': '运单有变化，需核实原始参考号与最新凭证',
+            'cz02_pending': '仓库提交已锁定，按原参考号核对受理结果',
+            'outcome_unknown': '仓库处理结果未知，只查原单，暂停重发',
+            'provider_error': '仓库返回异常，请核实原参考号和仓库记录',
+            'identity': '仓库账号、客户单号或运单不符，暂停操作',
+            'conflict': '仓库状态或出库凭据不一致，需人工核对',
         }.get(issue[0], '配送、货权或仓库凭证冲突')
-        return dict(order_id=oid, status='hold', reason=reason, parcels=[])
+        return dict(order_id=oid, status='hold', reason=reason, parcels=[], submission=submission)
     parcels = packages(conn, oid, order, rule)
     require(all(p['warehouse'] in allowed for p in parcels), 'scope')
     dates = {
@@ -121,6 +142,7 @@ def preview(conn, user, config, oid):
     }
     return dict(
         order_id=oid,
+        submission=submission,
         status=progress(p['status'] for p in parcels),
         total_cod=f"{Decimal(sum(p['cod'] for p in parcels))/100:.2f}",
         parcels=[
@@ -145,7 +167,7 @@ def preview(conn, user, config, oid):
     )
 
 
-def export(conn, user, config, oid, ref, thresholds):
+def checked_parcel(conn, user, config, oid, ref, thresholds):
     order, parcels = visible(conn, user, config, oid)
     parcel = next((p for p in parcels if p['ref'] == ref), None)
     require(parcel and can_export(conn, user, parcel['warehouse']), 'scope')
@@ -167,6 +189,11 @@ def export(conn, user, config, oid, ref, thresholds):
            WHERE s.country='PL' AND o.status NOT IN ('checkout-draft','trash','cancelled','refunded','failed')""",
     )
     require(oid not in find_recent_duplicate_order_ids(pool, {oid}), 'duplicate')
+    return order, parcel, parcels
+
+
+def export(conn, user, config, oid, ref, thresholds):
+    order, parcel, _ = checked_parcel(conn, user, config, oid, ref, thresholds)
     amount = f"{Decimal(parcel['cod'])/100:.2f}"
     row = dict(parcel['target'], customer_number=ref, cod_amount=amount)
     if parcel['service'] == 'dpd_home':

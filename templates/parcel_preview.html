@@ -12,6 +12,14 @@
                  'refused':'拒收','rejected':'仓库拒绝','returned':'已退回','returning':'退回中','exception':'需核查','cancelled':'已取消'} %}
 <main>
   <header><strong>订单系统　/　包裹核对</strong><span>本机测试</span></header>
+  {% if submission %}
+  {% set stages = {'pending':'等待仓库回应','created':'已取得运单，待查出库','unknown':'创建结果未知','rejected':'仓库返回异常','verified':'已核对仓库回执'} %}
+  <article>
+    <div class="row"><strong>捷克 02 仓 · API</strong><b>{{ stages.get(submission.result,'待核查') }}</b></div>
+    <small>原客户参考号</small><code>{{ submission.invoice_code }}</code>
+    <small>同一单号只查回执，暂停再次提交。实际出库以各包裹状态为准。</small>
+  </article>
+  {% endif %}
   {% if status=='hold' %}
   <section class="summary"><div><small>内部待核　·　{{ order_id }}</small><h2>{{ reason }}</h2></div><b>暂停导单</b></section>
   {% else %}
