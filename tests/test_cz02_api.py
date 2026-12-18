@@ -33,6 +33,7 @@ def payload(mode='home', *, points=POINTS, items=None, prepaid=False):
 
 def test_two_services_prepaid_and_grouped_cod():
     home = payload()
+    assert home['packType'] == '0'
     assert home['invoiceCode'] == 'ONE8001' and home['storehouseCode'] == 'CZ02'
     assert home['invoicePrice'] == '240.01' and home['currency'] == 'PLN' and home['contry'] == '波兰'
     assert (
@@ -43,6 +44,7 @@ def test_two_services_prepaid_and_grouped_cod():
     assert home['tel'] == '48000000000' and home['addressExt1'] == '.'
     assert payload(prepaid=True)['invoicePrice'] == '0.00'
     locker = payload('locker')
+    assert locker['packType'] == '0'
     assert locker['detail'] == 'Locker road 9' and locker['polandParcelLocker'] == 'LAB90K'
     assert locker['channelCode'].endswith('55ZTG') and 'Test 99' not in str(locker)
     split = payload('split')

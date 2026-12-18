@@ -124,6 +124,39 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     assert scalar(db, 'SELECT count(*) FROM parcel_observations WHERE ref=?', (order[-1],)) == 5
 
 
+def test_label_before_picking_never_consumes_stock_or_proves_dispatch(db, ctx):
+    pilot, remote, order = setup_order(db, ctx, 9214)
+    remote.responses[INVOICE] = [dict(invoiceCode='ONE9214', pickCode='TR9214')]
+    assert pilot.submit(*order, review_token=pilot.review(*order)['review_token'])['status'] == 'created'
+    pilot.clock = lambda: NOW + timedelta(days=1)
+    before = inventory(db)
+    db.rollback()
+    for state in ('已关联物流号', '开始拣货', '拣货中', '待复核', '已打包'):
+        remote.status('ONE9214', state, pick='TR9214', sent=False)
+        remote.responses[TRACKS] = []
+        assert pilot.refresh(*order)['status'] in ('reserved', 'repeat')
+        assert inventory(db) == before
+        db.rollback()
+    remote.status('ONE9214', '开始拣货', pick='TR9214', sent=False)
+    assert pilot.refresh(*order) == dict(status='hold', reason='regression')
+    assert inventory(db) == before
+
+
+def test_carrier_scan_cannot_revert_or_double_consume(db, ctx):
+    pilot, remote, order = setup_order(db, ctx, 9215)
+    remote.responses[INVOICE] = [dict(invoiceCode='ONE9215', pickCode='TR9215')]
+    pilot.submit(*order, review_token=pilot.review(*order)['review_token'])
+    pilot.clock = lambda: NOW + timedelta(days=1)
+    remote.status('ONE9215', pick='TR9215')
+    remote.responses[TRACKS][0]['statusName'] = '配送中'
+    assert pilot.refresh(*order)['status'] == 'shipped'
+    dispatched = inventory(db)
+    db.rollback()
+    remote.responses[TRACKS][0]['statusName'] = '未上线'
+    assert pilot.refresh(*order) == dict(status='hold', reason='regression')
+    assert inventory(db) == dispatched
+
+
 def test_unknown_after_timeout_can_only_lookup_same_reference(db, ctx):
     pilot, remote, order = setup_order(db, ctx, 9202, 'locker')
     remote.responses[INVOICE] = requests.Timeout('private')
@@ -154,7 +187,9 @@ def test_manual_invoice_read_only_and_no_second_upload(db, ctx):
     with pytest.raises(Hold, match='identity'):
         pilot.manual_check(*order[:2], original_reference='9203')
     assert remote.calls == []
-    check = pilot.manual_check(*order[:2], original_reference='ONE9203')
+    with pytest.raises(Hold, match='tracking'):
+        pilot.manual_check(*order[:2], original_reference='ONE9203', original_tracking='PREVIOUS')
+    check = pilot.manual_check(*order[:2], original_reference='ONE9203', original_tracking='TR9203')
     assert check['status'] == 'shipped' and check['read_only'] and check['tracking'] == 'TR9203'
     assert scalar(db, 'SELECT count(*) FROM parcel_checks WHERE ref=?', (order[-1],)) == 0
     with pytest.raises(Hold, match='manual_upload'):

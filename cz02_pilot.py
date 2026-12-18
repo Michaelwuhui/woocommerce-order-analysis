@@ -88,7 +88,7 @@ class Cz02Pilot:
             review_token=token,
         )
 
-    def manual_check(self, user, oid, *, original_reference):
+    def manual_check(self, user, oid, *, original_reference, original_tracking=None):
         """Compare a manual receipt with a fresh lookup; do not adopt, reissue or mutate it."""
         code = manual_reference(self.prefixes, oid)
         require(original_reference == code, 'identity')
@@ -111,6 +111,8 @@ class Cz02Pilot:
         with self.transaction() as c:
             require(version == verify(c), 'changed')
         require(observation, 'unavailable')
+        if original_tracking is not None:
+            require(original_tracking and observation['tracking'] == original_tracking, 'tracking')
         require(observation.get('currency', 'PLN') == 'PLN', 'amount')
         created = datetime.fromisoformat(observation['accepted_at'])
         require(version[1] and version[1] <= created <= self.clock(), 'time')

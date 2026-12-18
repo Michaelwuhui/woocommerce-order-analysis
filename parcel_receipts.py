@@ -16,6 +16,8 @@ from reconciliation_core import ReconciliationError, dump, rows
 from shipping_review import moment, upload_day
 
 PRE = {'accepted': 0, 'picking': 1, 'packed': 2, 'label_ready': 3}
+# The CZ02 service assigns a waybill before the warehouse starts picking.
+CZ02_PRE = {'accepted': 0, 'label_ready': 1, 'picking': 2, 'packed': 3}
 AFTER = {
     'shipped': {'in_transit', 'delivered', 'refused', 'returning', 'returned'},
     'in_transit': {'delivered', 'refused', 'returning', 'returned'},
@@ -219,11 +221,12 @@ def apply(conn, oid, p, e, day):
             (ref, e['account'], e['receipt'], e['accepted_at'], day),
         )
     status, prev = e['status'], p['status']
+    stages = CZ02_PRE if e['warehouse'] == 'CZ02' else PRE
     require(not p['tracking_number'] or e.get('tracking') == p['tracking_number'], 'tracking')
     require(
         prev == 'label_pending'
         or prev == status
-        or (prev in PRE and (status not in PRE or PRE[status] >= PRE[prev]))
+        or (prev in stages and (status not in stages or stages[status] >= stages[prev]))
         or status in AFTER.get(prev, set()),
         'regression',
     )

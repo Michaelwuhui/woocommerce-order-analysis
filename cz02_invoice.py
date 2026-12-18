@@ -141,7 +141,7 @@ def invoice(order, parcel, rule, *, prefixes, catalog, points):
         return dict(
             storehouseCode=WAREHOUSE,
             invoiceCode=manual_reference(prefixes, order['id']),
-            packType=0,
+            packType='0',
             contry='波兰',
             currency='PLN',
             invoicePrice=f"{Decimal(cod)/100:.2f}",
