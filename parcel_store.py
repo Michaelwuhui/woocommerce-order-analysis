@@ -77,6 +77,7 @@ def prior_activity(conn, oid):
 
 
 def check_new(conn, oid):
+    require(not conn.execute('SELECT 1 FROM parcel_history WHERE order_id=?', (oid,)).fetchone(), 'history')
     require(not prior_activity(conn, oid), 'prior_activity')
     require(
         not conn.execute(

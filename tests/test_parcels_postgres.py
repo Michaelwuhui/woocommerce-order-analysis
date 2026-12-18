@@ -9,7 +9,7 @@ import pytest
 import db_backend
 from parcel_promise import Hold
 from parcel_seed import seed, place
-from parcel_store import lab, reserve, release, source, packages
+from parcel_store import lab, reserve, release
 
 pytestmark = pytest.mark.skipif(
     not (
@@ -412,3 +412,209 @@ def test_cz02_inpost_home_and_concurrent_dispatch_debit_once(db, ctx):
         )
         == 1
     )
+
+
+@pytest.fixture()
+def history(monkeypatch, ctx):
+    from datetime import datetime, timezone
+    from parcel_history import restore
+    from parcel_cases import sample
+
+    monkeypatch.setenv('WOO_SYNC_VERSION_SITES', '1,2')
+    monkeypatch.setenv('WOO_PARCEL_HISTORY_GUARD', 'lab')
+
+    def demo(woo=8801, site=1):
+        return dict(
+            sample(woo, site, mode='dpd'),
+            status='completed',
+            date_created_gmt='2020-02-01T12:00:00',
+            date_modified_gmt='2020-02-03T02:00:00',
+            date_created='2020-02-01T13:00:00',
+            date_modified='2020-02-03T03:00:00',
+        )
+
+    def run(c, orders, site=1, approvals=None):
+        return restore(
+            c,
+            site,
+            ctx.cfg['sites'][str(site)],
+            orders,
+            start=datetime(2020, 2, 1, tzinfo=timezone.utc),
+            end=datetime(2020, 2, 5, tzinfo=timezone.utc),
+            approvals=approvals,
+        )
+
+    return demo, run
+
+
+def approve(result, oid='1-8801'):
+    return {oid: dict(token=result[oid]['token'], evidence='TEST-' + oid, confirmed=True)}
+
+
+def test_missing_report_approval_and_quiet_replay(db, ctx, history):
+    from sync_utils import upsert_orders_in_transaction
+
+    item, run = history
+    orders = [item()] * 10
+    plans = run(db, orders)
+    assert list(plans) == ['1-8801'] and plans['1-8801']['status'] == 'missing'
+    assert scalar(db, "SELECT count(*) FROM orders WHERE id='1-8801'") == 0
+    before = inventory(db)
+    counts = lambda: [
+        scalar(db, 'SELECT count(*) FROM ' + table)
+        for table in (
+            'order_notification_jobs',
+            'oms_fulfillments',
+            'rec_entries',
+            'inv_movements',
+            'parcel_notice_drafts',
+        )
+    ]
+    original = counts()
+    approvals = approve(plans)
+    assert run(db, [dict(item(), total='299')], approvals=approvals)['1-8801']['reason'] == 'changed'
+    assert run(db, orders, approvals=approvals) == {'1-8801': dict(status='restored')}
+    assert run(db, orders, approvals=approvals) == {'1-8801': dict(status='existing')}
+    assert scalar(db, "SELECT count(*) FROM orders WHERE id='1-8801'") == 1
+    other = [item(site=2)]
+    assert run(db, other, 2, approve(run(db, other, 2), '2-8801'))['2-8801']['status'] == 'restored'
+    assert scalar(db, 'SELECT count(*) FROM orders WHERE woo_id=8801') == 2
+    update = dict(item(), status='processing', date_modified_gmt='2020-02-04T02:00:00')
+    for incoming, expected in [(item(), 'repeat'), (update, 'history')]:
+        output = upsert_orders_in_transaction([incoming], db)
+        assert output['version_skips'] == {'1-8801': expected}
+        assert (
+            output['written'] == 0
+            and output['planning_candidates'] == []
+            and output['version_note_ids'] == []
+        )
+    assert scalar(db, "SELECT status FROM orders WHERE id='1-8801'") == 'completed'
+    assert counts() == original and inventory(db) == before
+
+
+def test_missing_dates_conflicts_and_already_active_orders(db, ctx, history):
+    item, run = history
+    place(db, ctx, 8801, mode='dpd')
+    rows = [
+        item(),
+        dict(item(8802), status='processing'),
+        item(8803),
+        dict(item(8803), total='900'),
+        dict(item(8804), date_created_gmt='2020-02-05T00:00:00'),
+        dict(item(8805), date_modified_gmt=None),
+        dict(item(8806), order_key='synthetic-1-8801'),
+    ]
+    report = run(db, rows)
+    assert [r.get('reason', r['status']) for r in report.values()] == [
+        'existing',
+        'unresolved',
+        'conflict',
+        'window',
+        'missing',
+        'identity',
+    ]
+    assert scalar(db, "SELECT status FROM orders WHERE id='1-8801'") == 'processing'
+    with pytest.raises(Hold):
+        run(db, [item(site=2)])
+    with pytest.raises(Hold):
+        run(db, [item()] * 251)
+
+
+def test_parallel_import_and_sync_cannot_overwrite_each_other(db, ctx, history):
+    from sync_utils import upsert_orders_in_transaction
+
+    item, run = history
+    oid = '1-8999'
+    row = item(8999)
+    approval = approve(run(db, [row]), oid)
+    db.commit()
+
+    def backfill(c):
+        return run(c, [row], approvals=approval)[oid]['status']
+
+    def newer(c):
+        return upsert_orders_in_transaction(
+            [dict(row, date_modified_gmt='2020-02-04T02:00:00', status='processing')], c
+        )['written']
+
+    result = race(backfill, newer, backfill)
+    assert (
+        result.count('restored') + result[1] == 1
+        and scalar(db, 'SELECT count(*) FROM orders WHERE id=?', (oid,)) == 1
+    )
+    assert scalar(db, 'SELECT status FROM orders WHERE id=?', (oid,)) == (
+        'processing' if result[1] else 'completed'
+    )
+
+
+def add_member(db):
+    db.execute(
+        """INSERT INTO users(id,name,username,password_hash,role,can_ship,can_view_shipping)
+            VALUES (65,'Limited','limited','disabled','user',true,true)"""
+    )
+    db.execute('INSERT INTO user_site_permissions(user_id,site_id) VALUES(65,1)')
+    db.execute(
+        'INSERT INTO oms_warehouse_user_permissions(user_id,warehouse_id,can_view,can_ship) VALUES(65,61,true,true)'
+    )
+
+
+@pytest.mark.parametrize('channel', ['wecom', 'telegram', 'openbot'])
+def test_notice_generation_and_render_require_every_group_member(db, ctx, channel):
+    from parcel_notices import draft, render
+
+    args = place(db, ctx, 8600)
+    a, b = reserve(db, *args)['refs']
+    add_member(db)
+    config = deepcopy(ctx.cfg)
+    config['users'].append(65)
+    audience = dict(channel=channel, sites=[1], audience='internal', verified=True, members=[1, 65])
+    config['targets'] = {'team': audience}
+    with pytest.raises(Hold):
+        draft(db, config, args[0], 'team')
+    db.execute(
+        'INSERT INTO oms_warehouse_user_permissions(user_id,warehouse_id,can_view) VALUES (65,62,true)'
+    )
+    key = draft(db, config, args[0], 'team')
+    assert {draft(db, config, args[0], 'team') for _ in range(3)} == {key}
+    assert render(db, config, key) == dict(
+        preview_only=True, channel=channel, content=dict(order_id=args[0], status='reserved', packages=2)
+    )
+    assert scalar(db, 'SELECT count(*) FROM order_notification_jobs') == 0
+    db.execute('UPDATE oms_warehouse_user_permissions SET can_view=false WHERE user_id=65')
+    with pytest.raises(Hold):
+        render(db, config, key)
+    db.execute('UPDATE oms_warehouse_user_permissions SET can_view=true WHERE user_id=65')
+    audience['members'] = [1]
+    with pytest.raises(Hold):
+        render(db, config, key)
+    audience['members'] = [1, 65]
+    check(db, args, receipt(ctx, b))
+    with pytest.raises(Hold):
+        render(db, config, key)
+    assert draft(db, config, args[0], 'team') != key
+
+
+@pytest.mark.parametrize(
+    'override',
+    [
+        {'members': []},
+        {'members': [1, 10]},
+        {'members': [11]},
+        {'members': [18]},
+        {'members': [1, 1]},
+        {'sites': [2]},
+        {'channel': 'email'},
+        {'verified': False},
+        {'audience': 'public'},
+    ],
+)
+def test_unverified_groups_and_external_targets_do_not_get_drafts(db, ctx, override):
+    from parcel_notices import draft
+
+    args = place(db, ctx, 8622)
+    reserve(db, *args)
+    dest = dict(channel='wecom', sites=[1], audience='internal', verified=True, members=[1])
+    cfg = dict(ctx.cfg, targets={'team': dict(dest, **override)})
+    with pytest.raises(Hold):
+        draft(db, cfg, args[0], 'team')
+    assert not scalar(db, 'SELECT count(*) FROM parcel_notice_drafts')

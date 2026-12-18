@@ -60,3 +60,23 @@ CREATE TABLE IF NOT EXISTS parcel_checks (
     reason text NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS parcel_history (
+    order_id text PRIMARY KEY REFERENCES orders(id),
+    site_id bigint NOT NULL REFERENCES sites(id),
+    evidence text NOT NULL,
+    source_hash text NOT NULL,
+    source_version timestamptz NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE(site_id, evidence)
+);
+
+CREATE TABLE IF NOT EXISTS parcel_notice_drafts (
+    notice_key text PRIMARY KEY,
+    order_id text NOT NULL REFERENCES parcel_plans(order_id),
+    target_key text NOT NULL,
+    audience_hash text NOT NULL,
+    revision_hash text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE(order_id, target_key, revision_hash)
+);

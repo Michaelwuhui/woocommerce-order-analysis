@@ -20,6 +20,7 @@ REASONS = {
     'conflict': '同一修改时间的订单内容冲突，需回源核实',
     'missing': '缺少可信修改时间，需回源核实',
     'identity': '本地订单来源不符，需核实站点身份',
+    'history': '历史补录单有新版本，需人工复核',
 }
 
 
@@ -184,6 +185,13 @@ def select_orders(conn, orders, sites, expected_site=None, expected_woo=None):
         for row in conn.execute(sql + (' FOR UPDATE' if pg else ''), part):
             current[row['id']] = dict(row)
 
+    history = set()
+    if os.getenv('WOO_PARCEL_HISTORY_GUARD') == 'lab':
+        from parcel_store import lab
+        lab(conn)
+        history = {row[0] for row in conn.execute(
+            "SELECT order_id FROM parcel_history WHERE order_id=ANY(?)", (ids,)
+        )}
     skipped, note_ids = {}, []
     for oid, batch in batches.items():
         old = current.get(oid)
@@ -191,6 +199,9 @@ def select_orders(conn, orders, sites, expected_site=None, expected_woo=None):
             skipped[oid] = 'identity'
             continue
         winner, reason = decide(batch, old)
+        if oid in history:
+            skipped[oid] = reason or 'history'
+            continue
         if reason:
             skipped[oid] = reason
         else:

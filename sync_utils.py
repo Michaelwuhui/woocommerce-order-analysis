@@ -297,6 +297,28 @@ WC_ORDER_FIELDS = [
 ]
 
 
+def woo_order_values(order, oid, woo_id, now):
+    """Shared Woo column encoder. Callers independently select insert or update semantics."""
+    values = []
+    for field in WC_ORDER_FIELDS:
+        value = order.get(field)
+        if field == 'id':
+            values.append(oid)
+        elif field == 'set_paid':
+            values.append(
+                0 if isinstance(value, dict) or value is None
+                else (1 if value else 0)
+            )
+        elif field == 'prices_include_tax':
+            values.append(bool(value))
+        elif isinstance(value, (dict, list)):
+            values.append(json.dumps(value, ensure_ascii=False))
+        else:
+            values.append(value)
+    values.extend((woo_id, now))
+    return tuple(values)
+
+
 def upsert_orders_in_transaction(orders_data, connection, *, expected_site=None, expected_woo=None):
     """Write one bounded page without committing or swallowing failures."""
 
@@ -339,24 +361,7 @@ def upsert_orders_in_transaction(orders_data, connection, *, expected_site=None,
                 f"unknown source for WooCommerce order {woo_id}"
             )
         oid = make_oid(site_id, woo_id)
-        values = []
-        for field in WC_ORDER_FIELDS:
-            value = order.get(field)
-            if field == 'id':
-                values.append(oid)
-            elif field == 'set_paid':
-                values.append(
-                    0 if isinstance(value, dict) or value is None
-                    else (1 if value else 0)
-                )
-            elif field == 'prices_include_tax':
-                values.append(bool(value))
-            elif isinstance(value, (dict, list)):
-                values.append(json.dumps(value, ensure_ascii=False))
-            else:
-                values.append(value)
-        values.extend((woo_id, now))
-        processed_orders.append(tuple(values))
+        processed_orders.append(woo_order_values(order, oid, woo_id, now))
         identity_versions[str(oid)] = (
             str(order.get('date_modified') or ''),
             str(order.get('status') or ''),
