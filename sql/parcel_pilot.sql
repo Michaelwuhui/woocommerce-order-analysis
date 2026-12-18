@@ -101,6 +101,14 @@ CREATE TABLE IF NOT EXISTS parcel_history (
     UNIQUE(site_id, evidence)
 );
 
+-- Match the original manual dispatch across separate imports, including other sites.
+-- Keep the waybill and customer reference out of the audit tables.
+CREATE TABLE IF NOT EXISTS parcel_history_dispatch (
+    order_id text PRIMARY KEY REFERENCES parcel_history(order_id),
+    reference_hash text NOT NULL UNIQUE CHECK (length(reference_hash) = 64),
+    tracking_hash text NOT NULL UNIQUE CHECK (length(tracking_hash) = 64)
+);
+
 -- One audit record per successful decision in the synthetic desk. No addresses or waybills.
 CREATE TABLE IF NOT EXISTS parcel_desk_decisions (
     order_id text NOT NULL REFERENCES orders(id),

@@ -146,7 +146,8 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
                 )
                 require(
                     not conn.execute(
-                        'SELECT 1 FROM parcel_history WHERE site_id=? AND evidence=?', (site, evidence)
+                        'SELECT 1 FROM parcel_history WHERE site_id=? AND lower(evidence)=lower(?)',
+                        (site, evidence),
                     ).fetchone(),
                     'evidence',
                 )

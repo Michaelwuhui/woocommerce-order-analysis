@@ -496,6 +496,16 @@ def test_missing_report_approval_and_quiet_replay(db, ctx, history):
     assert counts() == original and inventory(db) == before
 
 
+def test_history_cannot_reuse_evidence_by_changing_case(db, ctx, history):
+    item, run = history
+    first, second = [item(8801)], [item(8802)]
+    assert run(db, first, approvals=approve(run(db, first)))['1-8801']['status'] == 'restored'
+    reused = approve(run(db, second), '1-8802')
+    reused['1-8802']['evidence'] = 'test-1-8801'
+    assert run(db, second, approvals=reused)['1-8802']['reason'] == 'evidence'
+    assert not scalar(db, "SELECT count(*) FROM orders WHERE id='1-8802'")
+
+
 def test_missing_dates_conflicts_and_already_active_orders(db, ctx, history):
     item, run = history
     place(db, ctx, 8801, mode='dpd')
@@ -826,3 +836,58 @@ def test_cutoff_uses_upload_not_acceptance_or_missing_time(db, ctx):
     other = place(db, ctx, woo=8002)
     _, ref = reserve(db, *other)['refs']
     assert check(db, other, receipt(ctx, ref, uploaded_at=None)) == dict(status='reserved', planned_day=None)
+
+
+def test_two_sites_concurrently_claiming_one_manual_waybill(db, ctx, monkeypatch):
+    from psycopg.errors import SerializationFailure
+
+    from desk_cases import history, setup_desk
+    from parcel_recovery import confirm_recovery, recovery
+
+    monkeypatch.setenv('WOO_SYNC_VERSION_SITES', '1,2')
+    monkeypatch.setenv('WOO_PARCEL_HISTORY_GUARD', 'lab')
+    ready = Barrier(2)
+
+    def claim(site):
+        c = db_backend.connect()
+        try:
+            c._raw.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+            c.execute("SET LOCAL statement_timeout='6s'")
+            c.execute("SET LOCAL lock_timeout='1s'")
+            lab(c)
+            desk = setup_desk(ctx)
+            for woo in (96801, 96802):
+                history(desk, woo, site=site, upload='shipped')
+            for name in ('uploads', 'receipts'):
+                desk['sites'][str(site)][name][1]['tracking'] = 'LAB-COMMON-WAYBILL'
+            args = (c, actor(c), ctx.cfg, desk, site)
+            preview = recovery(*args)
+            assert preview['ready'] == 2
+            keys = [r['token'] for r in preview['rows']]
+            ready.wait(timeout=10)
+            try:
+                assert confirm_recovery(*args, keys) == 2
+                c.commit()
+                return site
+            except (Hold, SerializationFailure) as error:
+                c.rollback()
+                if isinstance(error, Hold):
+                    assert str(error) == 'changed'
+                return None
+        finally:
+            c.close()
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(claim, [1, 2]))
+    assert results.count(None) == 1
+    winner = next(n for n in results if n)
+    for table, key in (
+        ('orders', 'id'),
+        ('parcel_history', 'order_id'),
+        ('parcel_history_dispatch', 'order_id'),
+        ('parcel_desk_decisions', 'order_id'),
+    ):
+        rows = db.execute(
+            f"SELECT {key} FROM {table} WHERE {key} IN ('1-96801','1-96802','2-96801','2-96802')"
+        )
+        assert {r[0] for r in rows} == {f'{winner}-96801', f'{winner}-96802'}

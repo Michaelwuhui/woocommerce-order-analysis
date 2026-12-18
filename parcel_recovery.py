@@ -153,6 +153,36 @@ def references(desk, site, rule, context):
     return index
 
 
+def _dispatch_keys(trace):
+    """Only a matched upload and actual dispatch can reserve the original identifiers."""
+    if not trace.get('dispatched') or trace.get('problem'):
+        return None
+    receipt = trace['receipts']
+    return tuple(digest(['CZ02', name, receipt[name].upper()]) for name in ('reference', 'tracking'))
+
+
+def _check_prior_dispatches(conn, evidence):
+    pairs = {oid: keys for oid, trace in evidence.items() if (keys := _dispatch_keys(trace))}
+    if not pairs:
+        return
+    prior = rows(
+        conn,
+        """SELECT order_id, reference_hash, tracking_hash FROM parcel_history_dispatch
+           WHERE order_id=ANY(?) OR reference_hash=ANY(?) OR tracking_hash=ANY(?)""",
+        (list(pairs), [a for a, _ in pairs.values()], [b for _, b in pairs.values()]),
+    )
+    by_order = {r['order_id']: (r['reference_hash'], r['tracking_hash']) for r in prior}
+    references_used = {a for a, _ in by_order.values()}
+    waybills_used = {b for _, b in by_order.values()}
+    for oid, pair in pairs.items():
+        if oid in by_order:
+            if by_order[oid] != pair:
+                evidence[oid]['problem'] = '原客户参考号或运单已变化，请核对换号记录'
+        elif pair[0] in references_used or pair[1] in waybills_used:
+            # No other order number, site, account or waybill in the response.
+            evidence[oid]['problem'] = '客户参考号或运单与历史补录重复，请核对原始凭证'
+
+
 def differences(local, source):
     before, after = facts(local), facts(source)
     labels = {
@@ -216,7 +246,16 @@ def _classify(conn, oid, source, plan, evidence):
     if proof and (proof.get('source_hash') != digest(source) or proof.get('status') != source.get('status')):
         return 'conflict', '处理凭证与当前订单版本不符'
     if plan['status'] == 'existing':
-        if conn.execute('SELECT 1 FROM parcel_history WHERE order_id=?', (oid,)).fetchone():
+        prior = conn.execute(
+            """SELECT h.evidence,d.order_id FROM parcel_history h
+               LEFT JOIN parcel_history_dispatch d ON d.order_id=h.order_id WHERE h.order_id=?""",
+            (oid,),
+        ).fetchone()
+        if prior:
+            if proof and (proof.get('confirmed') is not True or proof.get('evidence') != prior['evidence']):
+                return 'conflict', '处理凭证已变更或撤回，请核对原补录记录'
+            if evidence.get('dispatched') and not prior['order_id']:
+                return 'conflict', '原补录未保存对应出库依据，请核对新提供的运单'
             return 'restored', '已静默补入，本次跳过'
         return 'existing', '身份和订单内容相符，不覆盖'
     if reason:
@@ -275,6 +314,7 @@ def recovery(conn, user, config, desk, site):
             (ids, ids, ids),
         )
         require(all(r['warehouse_id'] in stores for r in assigned), 'scope')
+    _check_prior_dispatches(conn, evidence)
     result = []
     for oid in ids:
         trace = evidence.get(oid, {})
@@ -327,17 +367,29 @@ def confirm_recovery(conn, user, config, desk, site, tokens):
     selected = [r for r in current['rows'] if r.get('token') in tokens]
     require(current['can_review'] and len(selected) == len(tokens), 'changed')
     approvals = {r['oid']: r['approval'] for r in selected}
+    cfg = snapshot(desk, site)
+    evidence = references(desk, site, rule, cfg)
     with conn._raw.transaction():
         result = restore(
             conn,
             site,
             rule,
-            snapshot(desk, site)['history']['orders'],
+            cfg['history']['orders'],
             start=current['start'],
             end=current['end'],
             approvals=approvals,
         )
         for row in selected:
             require(result[row['oid']]['status'] == 'restored', 'changed')
+            keys = _dispatch_keys(evidence[row['oid']])
+            if keys:
+                # Two different sites may confirm simultaneously. A conflict rolls back
+                # this entire selection, including prior rows and their audit entries.
+                saved = conn.execute(
+                    """INSERT INTO parcel_history_dispatch(order_id,reference_hash,tracking_hash)
+                       VALUES (?,?,?) ON CONFLICT DO NOTHING RETURNING order_id""",
+                    (row['oid'], *keys),
+                ).fetchone()
+                require(saved, 'changed')
             record(conn, user, row['oid'], 'restore', row['token'], 'verified', row['approval']['evidence'])
     return len(selected)

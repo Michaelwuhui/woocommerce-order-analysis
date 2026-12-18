@@ -164,7 +164,11 @@ def queue(ctx, orders):
         try:
             item.update(schedule(r['date_created_gmt'], now))
             if ctx.c.execute('SELECT 1 FROM parcel_history WHERE order_id=?', (oid,)).fetchone():
-                item.update(label='历史补录', reason='保持静默', owner=INTERNAL['site'])
+                prior = hist.get(oid, {})
+                if prior.get('group') in ('manual', 'conflict', 'local'):
+                    item.update(label='历史补录待核', reason=prior['reason'], owner=INTERNAL['site'])
+                else:
+                    item.update(label='历史补录', reason='保持静默', owner=INTERNAL['site'])
                 continue
             if oid in manual or hist.get(oid, {}).get('group') in ('manual', 'conflict', 'local'):
                 item.update(
