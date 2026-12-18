@@ -154,11 +154,18 @@ def shipment_lines(ctx, oid, p):
 
 
 def money_trace(lines, receipt):
+    known = {}
     if receipt:
         for k in ('paid', 'shipping', 'service'):
             require(type(receipt.get(k)) is int and receipt[k] >= 0, 'proof')
         proof_key(receipt['proof'])
         require(receipt.get('unit') == 'PLN', 'amount')
+        known = dict(
+            paid=money(receipt['paid']),
+            service=money(receipt['service']),
+            freight=money(receipt['shipping']),
+            proof=receipt['proof'],
+        )
     costs = Decimal(0)
     try:
         for line in lines:
@@ -168,19 +175,12 @@ def money_trace(lines, receipt):
                 proof_key(receipt.get('fx_proof'))
             costs += convert(Decimal(str(unit)) * line['qty'], line['currency'], 'PLN', receipt.get('fx', {}))
     except (ArithmeticError, Hold, ReconciliationError, ValueError, TypeError):
-        return dict(cost='待核', net='待核')
+        return dict(known, cost='待核', net='待核')
     amount = dict(cost=str(costs), net='待核')
     if not receipt:
         return amount
     net = (Decimal(receipt['paid'] - receipt['shipping'] - receipt['service']) / 100) - costs
-    return dict(
-        amount,
-        paid=money(receipt['paid']),
-        service=money(receipt['service']),
-        freight=money(receipt['shipping']),
-        proof=receipt['proof'],
-        net=f'{net:.2f}',
-    )
+    return dict(amount, **known, net=f'{net:.2f}')
 
 
 def prior_cases(ctx, oid):
@@ -203,7 +203,14 @@ def proposal(ctx, oid, p, claims, lines, prior, evidence, receipt, allocation):
         require(kind in ACTIONS, 'proof')
         proof = proof_key(claim.get('proof'))
         key = digest(['aftercare', proof.casefold()])
-        details = dict(kind=kind, ref=p['ref'], proof=proof)
+        details = dict(
+            kind=kind,
+            ref=p['ref'],
+            proof=proof,
+            dispatch=digest(evidence),
+            shipment=evidence['receipt'],
+            original=[dict(source=s['source'], batch=s['batch'], basis=s['frozen']) for s in lines],
+        )
         entry = dict(label=ACTIONS[kind], proof=proof, key=key)
         result.append(entry)
         if ctx.c.execute("SELECT 1 FROM parcel_lab_events WHERE event_key=?", (key,)).fetchone():
@@ -220,7 +227,16 @@ def proposal(ctx, oid, p, claims, lines, prior, evidence, receipt, allocation):
             if not positive(total) or total + spent > cap:
                 entry['state'] = '收款依据不足或超过本包已收金额'
                 continue
-            details.update(amount=total, party='pending')
+            details.update(
+                amount=total,
+                party='pending',
+                unit='PLN',
+                paid=receipt['paid'],
+                payment_proof=receipt['proof'],
+                limit=cap,
+                adjustment='pending',
+                settled=0,
+            )
             entry['note'] = f'{money(total)} PLN，损失承担待核'
         else:
             matches = [s for s in lines if s['batch'] == claim.get('batch') and s['sku'] == claim.get('sku')]
@@ -247,7 +263,7 @@ def proposal(ctx, oid, p, claims, lines, prior, evidence, receipt, allocation):
                 if (
                     kind == 'good'
                     and original['expiry']
-                    and date.fromisoformat(original['expiry'][:10]) < date.today()
+                    and date.fromisoformat(original['expiry'][:10]) < wall_clock(ctx.opts).date()
                 ):
                     entry['state'] = '批次过期，不可恢复可售'
                     continue
@@ -267,6 +283,12 @@ def trace(ctx, oid):
     all_receipts = [
         x for case in ctx.opts.get('care', {}).values() for x in case.get('receipts', {}).values()
     ]
+    references = {p['ref'] for p in parcels}
+    require(
+        set(cfg.get('receipts', {})) <= references
+        and all(r.get('ref') in references for r in cfg.get('claims', [])),
+        'proof',
+    )
     for entry in cfg.get('claims', []):
         require(
             sum(
@@ -295,6 +317,11 @@ def trace(ctx, oid):
         result.append(item)
         observation = last_observation(ctx, oid, p, now)
         if not observation or not observation.get('dispatch_proof'):
+            require(
+                ref not in cfg.get('receipts', {})
+                and not any(q['ref'] == ref for q in cfg.get('claims', [])),
+                'proof',
+            )
             continue
         lines = shipment_lines(ctx, oid, p)
         receipt = cfg.get('receipts', {}).get(ref, {})
@@ -310,9 +337,27 @@ def trace(ctx, oid):
                 == 1,
                 'proof',
             )
+        all_previous = [r for r in prior if r['ref'] == ref and r['kind'] == 'refund']
+        require(
+            all(
+                receipt
+                and r['payment_proof'] == receipt.get('proof')
+                and r['paid'] == receipt.get('paid')
+                and r['shipment'] == observation['receipt']
+                for r in all_previous
+            ),
+            'proof',
+        )
+        accounting = money_trace(lines, receipt)
+        if accounting['net'] == '待核':
+            item['exception'] = '历史成本或汇率待核' if accounting['cost'] == '待核' else '回款和费用凭证待核'
+        elif receipt['paid'] != allocations.get(ref, {}).get('total', p['cod']):
+            item['exception'] = '实收与计划应付金额有差异，请核对'
+        elif all_previous:
+            item['exception'] = '退款申请尚未结算'
         item.update(
             sources=lines,
-            money=money_trace(lines, receipt),
+            money=accounting,
             actions=proposal(
                 ctx,
                 oid,

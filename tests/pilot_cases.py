@@ -34,6 +34,9 @@ def setup(c):
             version='模拟 1.0',
             delivery='配送样本',
             gateway='支付样本',
+            delivery_version='1.0.2',
+            gateway_version='2.0.1',
+            pay_by_rate={k: ['card', 'cod'] for k in ('door:1', 'door:2', 'lock:4')},
             verified=True,
             rates={'door:1': 800, 'door:2': 700, 'lock:4': 600},
         )
@@ -62,6 +65,7 @@ def setup(c):
             terms=ctx.terms,
             points=['LAB90K'],
             box=[150, 110, 35],
+            packing=dict(verified=True, capacity=12, tare_grams=45, proof='BOX-SAMPLE-01'),
             tax=30,
             discount=50,
             free_min=8000,

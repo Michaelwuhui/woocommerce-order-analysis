@@ -144,8 +144,20 @@ def page(ctx, section, query):
         return notices(ctx)
     if section == 'operations':
         from pilot_operations import queue
+        from pilot_care import finance, care_page
 
-        return queue(ctx, orders(ctx))
+        current = orders(ctx)
+        result = queue(ctx, current)
+        if finance(ctx):
+            cases = care_page(ctx, current)['rows']
+            result['finance_holds'] = sum(
+                1
+                for item in cases
+                if item.get('error') or any(p.get('exception') for p in item.get('parcels', []))
+            )
+        if admin(ctx):
+            result['limits'] = sum(1 for p in controls(ctx)['people'] if not p['review'])
+        return result
     raise Hold('scope')
 
 

@@ -30,7 +30,7 @@
 <input aria-label="{{ item.name }}的购买数量" type="number" name="{{ item.key }}" value="{{ item.qty }}" min="0" max="999" required></label>{% endfor %}
 <button type="submit">重算配送与库存</button>
 </form>
-{% if view.profile %}<small>样本站点　{{ view.profile.version }}　·　{{ view.profile.delivery }}　·　{{ view.profile.gateway }}</small>{% endif %}
+{% if view.profile %}<small>样本站点　{{ view.profile.version }}　·　{{ view.profile.delivery }} {{ view.profile.delivery_version }}　·　{{ view.profile.gateway }} {{ view.profile.gateway_version }}</small>{% endif %}
 </article>
 <p class="notice">{{ view.message }}</p>
 {% for offer in view.options %}
@@ -47,6 +47,7 @@
 {% endfor %}
 {% endfor %}
 {% if offer.allowed %}
+<small>包装后 {{ offer.promise.grams }} 克　·　{{ offer.promise.mm | join(' × ') }} 毫米</small>
 <div class="totals"><small>商品 {{ offer.cost.goods }}　优惠 −{{ offer.cost.discount }}　税费 +{{ offer.cost.tax }}　运费 +{{ offer.cost.fee }}</small>
 <strong>合计 {{ offer.cost.due }} PLN　·　代收 {{ offer.cost.cod }} PLN</strong></div>
 <small>仅保存本次计算结果。修改数量、配送或付款选项后，请先重算。</small>
@@ -90,6 +91,7 @@
 {% for s in p.sources %}<small>{{ s.pool }}　·　合同 {{ s.contract }}　·　批次 {{ s.batch }}　·　出库 {{ s.qty }} 件　·　单价 {{ s.unit_cost if s.unit_cost is not none else '待核' }} {{ s.currency }}</small>
 {% else %}<p>未核实出库，不推算实收。</p>{% endfor %}
 {% if p.money %}
+{% if p.exception %}<p class="blocked">{{ p.exception }}</p>{% endif %}
 <div class="totals">采购成本 {{ p.money.cost }}　实收 {{ p.money.paid or '待核' }}　服务费 {{ p.money.service or '待核' }}　实付运费 {{ p.money.freight or '待核' }}
 <strong>售后调整前差额 {{ p.money.net }}</strong>{% if p.money.proof %}<small>收款及费用依据 {{ p.money.proof }}</small>{% endif %}</div>
 {% endif %}
@@ -98,6 +100,12 @@
 {% endfor %}</article>
 {% else %}<p>本批暂无已分仓订单。</p>{% endfor %}
 {% elif section=='operations' %}
+  {% if view.finance_holds is defined or view.limits is defined %}
+  <div class="row totals">
+  {% if view.finance_holds is defined %}<a href="{{ url_for('warehouse_lab_page',site=site,section='care') }}">财务凭证待核 {{ view.finance_holds }} 单 →</a>{% endif %}
+  {% if view.limits is defined %}<a href="{{ url_for('warehouse_lab_page',site=site,section='limits') }}">受限审核账号 {{ view.limits }} 个 →</a>{% endif %}
+  </div>
+  {% endif %}
   <p class="notice">北京时间 {{ view.now }}　·　09:15 复核改动　·　14:00–14:20 集中上传　·　15:00 截单　·　次日 10:00 复核运单</p>
   {% macro review_action(action,token,title) %}
   {% if review and token %}

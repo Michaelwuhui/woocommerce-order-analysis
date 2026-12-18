@@ -49,11 +49,24 @@ def checkout_profile(shop, rule, layout):
         isinstance(channels, dict)
         and 0 < len(channels) <= 12
         and profile.get('verified') is True
-        and all(profile.get(field) for field in ('version', 'delivery', 'gateway')),
+        and all(
+            isinstance(profile.get(field), str) and profile[field].strip()
+            for field in ('version', 'delivery', 'gateway', 'delivery_version', 'gateway_version')
+        ),
         'profile',
     )
     for rate, fee in channels.items():
         require(rate in rule['methods'] and type(fee) is int and fee >= 0, 'profile')
+    methods = profile.get('pay_by_rate')
+    require(
+        isinstance(methods, dict)
+        and set(methods) == set(channels)
+        and all(
+            isinstance(m, list) and m and set(m) <= set(PAYMENTS) and len(set(m)) == len(m)
+            for m in methods.values()
+        ),
+        'profile',
+    )
     return profile
 
 
@@ -111,6 +124,19 @@ def offer(
     cost = {k: money(v) for k, v in amount.items()}
     door = service != 'inpost_locker'
     base = dict(service=SERVICES[service], rate=rate, cost=cost, lanes=[], allowed=False)
+    if values['payment'] not in shop['layouts'][values['layout']]['pay_by_rate'][rate]:
+        return dict(base, reason='当前配送渠道不支持所选付款方式')
+    packing = shop.get('packing', {})
+    if not (
+        packing.get('verified') is True
+        and positive(packing.get('capacity'))
+        and sum(demand.values()) <= packing['capacity']
+        and positive(packing.get('tare_grams'))
+        and isinstance(packing.get('proof'), str)
+        and packing['proof'].strip()
+    ):
+        return dict(base, reason='缺少适用于本次数量的整箱包装依据，须复核')
+    grams += packing['tare_grams']
     if (door and not addr) or (not door and (not locker or locker not in shop.get('points', []))):
         return dict(base, reason='缺少有效上门地址' if door else '缺少已核实的自提柜')
     method, instance = rate.rsplit(':', 1)
@@ -128,6 +154,7 @@ def offer(
         date_paid_gmt=None if amount['cod'] else sample['date_modified_gmt'],
     )
     versions = []
+    eligible = []
     for wid, name in sorted(stores.items()):
         if service not in rule['warehouses'][str(wid)]:
             continue
@@ -179,6 +206,8 @@ def offer(
                 )
                 if not lane['valid']:
                     lane['reason'] = '库存不足或依据不全'
+                else:
+                    eligible.append(dict(warehouse=wid, pool=pool))
             except Hold as exc:
                 lane['reason'] = REASONS.get(str(exc), '请核实配送资料')
     base['allowed'] = any(l['valid'] for l in base['lanes'])
@@ -193,6 +222,12 @@ def offer(
             payment=values['payment'],
             amount=amount,
             quantities=sorted(demand.items()),
+            candidates=eligible,
+            packing_proof=packing['proof'],
+            grams=grams,
+            mm=shop['box'],
+            profile_hash=digest(shop['layouts'][values['layout']]),
+            stock_hash=digest(versions),
             address_type='door' if door else 'locker',
             destination_hash=digest(order['shipping'] if door else locker),
         )
@@ -218,7 +253,7 @@ def simulate(c, site, rule, stores, shop, fields):
         n = values[f'q{idx}']
         result['products'].append(dict(key=f'q{idx}', name=item['label'], price=money(item['price']), qty=n))
         if n:
-            require(positive(item['grams']), 'packing')
+            require(positive(item['grams']) and positive(item['price']), 'packing')
             subtotal += item['price'] * n
             grams += item['grams'] * n
             lines.append(dict(item['line'], id=idx + 1, quantity=n))
