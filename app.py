@@ -18262,6 +18262,8 @@ def evaluate_big_order(product_count, total, qty_threshold, amount_threshold,
 @shipping_view_required
 def get_pending_orders():
     """Get orders pending or partially pending shipment."""
+    from flask import current_app
+
     conn = get_db_connection()
     qty_threshold, amount_threshold = get_big_order_thresholds(conn)
     big_order_rate_cache = {}
@@ -18290,7 +18292,7 @@ def get_pending_orders():
         WHERE o.status IN ('processing', 'offline', 'partial-shipped')
     '''
     params = []
-    if app.testing and app.config.get('WOO_PARCEL_PILOT'):
+    if current_app.testing and current_app.config.get('WOO_PARCEL_PILOT'):
         # The old whole-order export and pending list cannot describe parcel-level promises.
         query += ''' AND NOT EXISTS (SELECT 1 FROM parcel_plans pp WHERE pp.order_id=o.id)
                      AND NOT EXISTS (SELECT 1 FROM parcel_review pr WHERE pr.order_id=o.id)'''
