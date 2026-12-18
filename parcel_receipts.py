@@ -61,6 +61,15 @@ def validate(event, oid, p, rule, now):
         require(uploaded and uploaded <= accepted, 'time')
     status = event.get('status')
     require(isinstance(status, str) and (status in PRE or status in AFTER or status == 'rejected'), 'status')
+    if 'carrier_phase' in event:
+        require(
+            is_cz
+            and (
+                (status == 'shipped' and event['carrier_phase'] == 'awaiting_scan')
+                or (status in ('shipped', 'in_transit') and event['carrier_phase'] == 'in_transit')
+            ),
+            'conflict',
+        )
     # Manual portal codes can contradict a cached label or a historical dispatch time.
     if is_cz:
         require(not event.get('failMessage'), 'conflict')
@@ -118,6 +127,7 @@ def validate(event, oid, p, rule, now):
             'accepted_at',
             'uploaded_at',
             'portal_status',
+            'carrier_phase',
             'status',
             'tracking',
             'dispatched_at',
@@ -193,6 +203,8 @@ def apply(conn, oid, p, e, day):
             return 'repeat'
         require(old['accepted_at'] == e['accepted_at'] and old['status'] == p['status'], 'conflict')
         require(old.get('uploaded_at') == e.get('uploaded_at'), 'conflict')
+        if old.get('carrier_phase') == 'in_transit' and e['status'] == 'shipped':
+            require(e.get('carrier_phase') == 'in_transit', 'regression')
         if old['status'] in AFTER:
             require(
                 old['dispatched_at'] == e.get('dispatched_at')

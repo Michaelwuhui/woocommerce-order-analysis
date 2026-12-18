@@ -75,7 +75,7 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     def create_once():
         with pilot.transaction() as c:
             assert scalar(c, "SELECT result FROM cz02_submissions WHERE ref=?", (order[-1],)) == 'pending'
-        return dict(pickCode='TR9201')
+        return [dict(invoiceCode='ONE9201', pickCode='TR9201')]
 
     remote.responses[INVOICE] = create_once
 
@@ -103,9 +103,15 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     assert inventory(db) == before
     db.rollback()
     remote.status('ONE9201', pick='TR9201')
+    remote.responses[TRACKS][0]['statusName'] = '未上线'
     assert pilot.refresh(*order)['status'] == 'shipped'
     assert pilot.refresh(*order)['status'] == 'repeat'
+    assert preview(db, order[0], ctx.cfg, order[1])['parcels'][0]['carrier_phase'] == 'awaiting_scan'
     assert inventory(db)[1][1] == before[1][1] - 1
+    db.rollback()
+    remote.responses[TRACKS][0]['statusName'] = '配送中'
+    assert pilot.refresh(*order)['status'] == 'shipped'
+    assert preview(db, order[0], ctx.cfg, order[1])['parcels'][0]['carrier_phase'] == 'in_transit'
     db.rollback()
     remote.status('ONE9201', '已签收', 'TR9201')
     assert pilot.refresh(*order)['status'] == 'delivered'
@@ -115,7 +121,7 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     assert scalar(db, 'SELECT count(*) FROM order_notification_jobs') == 0
     assert scalar(db, 'SELECT count(*) FROM rec_entries') == 0
     assert scalar(db, 'SELECT status FROM orders WHERE id=?', (order[1],)) == 'processing'
-    assert scalar(db, 'SELECT count(*) FROM parcel_observations WHERE ref=?', (order[-1],)) == 4
+    assert scalar(db, 'SELECT count(*) FROM parcel_observations WHERE ref=?', (order[-1],)) == 5
 
 
 def test_unknown_after_timeout_can_only_lookup_same_reference(db, ctx):
@@ -224,7 +230,7 @@ def test_pending_lookup_requires_current_warehouse_grants_and_never_edits_the_so
     with pytest.raises(Hold, match='scope'):
         pilot.review(employee, *order[1:])
     assert remote.calls == []
-    remote.responses[INVOICE] = dict(pickCode='TR9206')
+    remote.responses[INVOICE] = [dict(invoiceCode='ONE9206', pickCode='TR9206')]
     token = pilot.review(*order)['review_token']
     assert pilot.submit(*order, review_token=token)['status'] == 'created'
     page = preview(db, employee, pilot.config, order[1])

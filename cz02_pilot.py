@@ -60,7 +60,19 @@ class Cz02Pilot:
         require(sum(q['warehouse'] == cz['warehouse'] for q in parcels) == 1, 'ambiguous')
         day = batch_day(order, self.clock())
         payload = invoice(order, p, rule, prefixes=self.prefixes, catalog=self.catalog, points=self.points)
-        token = digest([user.id, self.api.account, self.api.base_url, day, order, ref, payload])
+        token = digest(
+            [
+                user.id,
+                self.api.account,
+                self.api.app_key,
+                self.api.owner_code,
+                self.api.base_url,
+                day,
+                order,
+                ref,
+                payload,
+            ]
+        )
         return payload, token
 
     def review(self, user, oid, ref):
@@ -108,6 +120,7 @@ class Cz02Pilot:
             order_id=oid,
             invoice=code,
             status=observation['status'],
+            carrier_phase=observation.get('carrier_phase'),
             tracking=observation['tracking'],
             dispatched_at=observation.get('dispatched_at'),
             read_only=True,

@@ -133,12 +133,14 @@ def preview(conn, user, config, oid):
         return dict(order_id=oid, status='hold', reason=reason, parcels=[], submission=submission)
     parcels = packages(conn, oid, order, rule)
     require(all(p['warehouse'] in allowed for p in parcels), 'scope')
-    dates = {
-        r['ref']: r['planned_day']
+    receipts = {
+        r['ref']: r
         for r in rows(
             conn,
-            """SELECT h.ref,h.planned_day FROM parcel_receipt_heads h
-              JOIN parcel_choices p ON p.ref=h.ref WHERE p.order_id=?""",
+            """SELECT h.ref,h.planned_day,
+                (SELECT o.evidence::jsonb->>'carrier_phase' FROM parcel_observations o
+                 WHERE o.ref=h.ref ORDER BY o.revision DESC LIMIT 1) AS carrier_phase
+              FROM parcel_receipt_heads h JOIN parcel_choices p ON p.ref=h.ref WHERE p.order_id=?""",
             (oid,),
         )
     }
@@ -154,7 +156,8 @@ def preview(conn, user, config, oid):
                 method=p['method'],
                 service=SERVICES[p['service']],
                 status=p['status'],
-                planned_day=dates.get(p['ref']),
+                planned_day=receipts.get(p['ref'], {}).get('planned_day'),
+                carrier_phase=receipts.get(p['ref'], {}).get('carrier_phase'),
                 count=sum(p['items'].values()),
                 cod=f"{Decimal(p['cod'])/100:.2f}",
                 items=p['items'],

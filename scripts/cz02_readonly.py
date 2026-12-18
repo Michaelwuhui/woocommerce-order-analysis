@@ -26,6 +26,8 @@ def main(args=None):
             account=os.environ['CZ02_API_ACCOUNT'],
             base_url=os.environ['CZ02_API_BASE_URL'],
             salt=os.environ['CZ02_API_SALT'],
+            app_key=os.environ.get('CZ02_API_APP_KEY'),
+            owner_code=os.environ.get('CZ02_API_OWNER_CODE'),
         )
         try:
             if not flags.inventory:

@@ -5,13 +5,10 @@ import re
 
 import requests
 
+from cz02_v2 import BASE_URL, INVOICE, STATUS, STOCK, TRACKS, envelope
 from parcel_promise import Hold, require
 
 WAREHOUSE = 'CZ02'
-INVOICE = '/invoice/create'
-STATUS = '/api/last/invoice/invoiceStatus'
-STOCK = '/api/last/inventory/inventoryList'
-TRACKS = '/api/logistics/tracks'
 
 STATES = {
     '已创建': 'accepted',
@@ -76,22 +73,42 @@ def valid_row(row, account):
     require(not any(row.get(k) for k in ('errorMsg', 'failMessage', 'errorMessage')), 'provider_error')
 
 
-def single(data, account):
-    require(isinstance(data, list) and len(data) <= 1, 'ambiguous')
-    if not data:
-        return None
-    valid_row(data[0], account)
-    return data[0]
+def index_rows(rows, field, codes, account):
+    require(isinstance(rows, list), 'protocol')
+    found = {}
+    for row in rows:
+        valid_row(row, account)
+        key = identifier(row.get(field))
+        require(key in codes, 'identity')
+        require(key not in found, 'ambiguous')
+        found[key] = row
+    return found
 
 
 class Cz02Client:
     """Use a separately provisioned API secret. No fallback to the HU or portal credential."""
 
-    def __init__(self, *, account, base_url, salt, clock_zone=None, allow_create=False, session=None):
+    def __init__(
+        self,
+        *,
+        account,
+        base_url,
+        salt,
+        app_key=None,
+        owner_code=None,
+        clock_zone=None,
+        allow_create=False,
+        session=None
+    ):
         self.account = identifier(account)
+        self.app_key = self.account if app_key is None else identifier(app_key)
+        self.owner_code = identifier(owner_code) if owner_code is not None else None
         require(
             isinstance(base_url, str)
-            and re.fullmatch(r'https://(?:cod\.kuasuda\.com|[a-z0-9-]+\.invalid)/apicall/?', base_url),
+            and (
+                base_url in (BASE_URL, BASE_URL + '/')
+                or (session is not None and re.fullmatch(r'https://[a-z0-9-]+\.invalid/apicall/?', base_url))
+            ),
             'endpoint',
         )
         require(isinstance(salt, str) and re.fullmatch(r'[!-~]{1,512}', salt), 'credential')
@@ -112,8 +129,8 @@ class Cz02Client:
         try:
             response = self._session.post(
                 self.base_url + path,
-                headers={'salt': self._salt, 'Accept': 'application/json'},
-                json=body,
+                headers={'Accept': 'application/json', 'Content-Type': 'application/json'},
+                json=envelope(body, app_key=self.app_key, api_salt=self._salt, owner_code=self.owner_code),
                 timeout=(4, 15),
                 allow_redirects=False,
                 verify=True,
@@ -145,32 +162,53 @@ class Cz02Client:
         return available
 
     def lookup(self, code):
-        """The documented status example has no invoiceCode. Never correlate batch rows by order."""
-        identifier(code)
-        row = single(self._post(STATUS, {'invoiceCodes': [code]}), self.account)
-        proof = single(self._post(TRACKS, {'queryType': 1, 'queryNo': [code]}), self.account)
+        return self.lookup_many([code])[code]
+
+    def lookup_many(self, codes):
+        """Two signed reads. V2 can omit pre-dispatch parcels from the logistics response."""
+        require(isinstance(codes, list) and 1 <= len(codes) <= 100, 'batch')
+        requested = {identifier(code) for code in codes}
+        require(len(requested) == len(codes), 'duplicate')
+        status = index_rows(
+            self._post(STATUS, {'invoiceCodes': codes}), 'invoiceCode', requested, self.account
+        )
+        tracks = index_rows(
+            self._post(TRACKS, {'queryType': 1, 'queryNo': codes}), 'orderNo', requested, self.account
+        )
+        results = {code: self._combine(code, status.get(code), tracks.get(code)) for code in codes}
+        labels = [r['tracking'] for r in results.values() if r and r['tracking']]
+        require(len(labels) == len(set(labels)), 'ambiguous')
+        return results
+
+    def _combine(self, code, row, proof):
         if row is None and proof is None:
             return None
         require(row is not None, 'unavailable')
-        require(row.get('invoiceCode', code) == code, 'identity')
+        require(row.get('invoiceCode') == code, 'identity')
         pick = row.get('pickCode') or None
         if pick is not None:
             identifier(pick)
         if proof is not None:
             require(proof.get('orderNo') == code and proof.get('expressNo') == pick and pick, 'identity')
             require(proof.get('invoiceCode', code) == code, 'identity')
-        else:
-            require(row.get('invoiceCode') == code, 'unavailable')
         state = STATES.get(str(row.get('statusName')))
         require(state, 'conflict')
         if 'status' in row:
             require(state in NUMERIC.get(str(row['status']), ()), 'conflict')
-        if proof and proof.get('statusName'):
-            require(STATES.get(str(proof['statusName'])) == state, 'conflict')
         created = timestamp(row.get('createTime'), self.clock_zone)
         result = dict(status=state, tracking=pick, accepted_at=created)
+        if proof:
+            logistics = str(proof.get('statusName'))
+            if logistics == '未上线':
+                require(state == 'shipped', 'conflict')
+                result['carrier_phase'] = 'awaiting_scan'
+            elif logistics == '配送中' and state in ('shipped', 'in_transit'):
+                result['carrier_phase'] = 'in_transit'
+            else:
+                require(STATES.get(logistics) == state, 'conflict')
         if row.get('uploadTime'):
             result['uploaded_at'] = timestamp(row['uploadTime'], self.clock_zone)
+            require(datetime.fromisoformat(result['uploaded_at']) <= datetime.fromisoformat(created), 'time')
         if state in OUTBOUND:
             require(pick and row.get('outboundTime'), 'proof')
             require(proof, 'unavailable')
@@ -208,11 +246,15 @@ class Cz02Client:
             'scope',
         )
         data = self._post(INVOICE, [invoice])
-        # Even code=1 can carry a per-row rejection. Don't persist messages or recipient data.
-        if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
-            if data[0].get('errorMsg') and data[0].get('invoiceCode') == code:
-                raise Hold('provider_error')
-        require(isinstance(data, dict) and data.get('invoiceCode', code) == code, 'outcome_unknown')
-        valid_row(data, self.account)
-        require(data.get('pickCode'), 'outcome_unknown')
-        return identifier(data['pickCode'])
+        # V2 acknowledges each invoice separately, even on top-level success.
+        require(
+            isinstance(data, list)
+            and len(data) == 1
+            and isinstance(data[0], dict)
+            and data[0].get('invoiceCode') == code,
+            'outcome_unknown',
+        )
+        row = data[0]
+        valid_row(row, self.account)
+        require(row.get('pickCode'), 'outcome_unknown')
+        return identifier(row['pickCode'])

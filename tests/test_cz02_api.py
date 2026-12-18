@@ -1,8 +1,12 @@
 from datetime import datetime
+from hashlib import sha256
+import json
+from uuid import UUID
 import pytest
 import requests
 
 from cz02_api import Cz02Client, INVOICE, STOCK, STATUS, TRACKS
+from cz02_v2 import BASE_URL, signed_fields, envelope
 from cz02_cases import BASE, POINTS, PREFIXES, Portal, Reply, catalogue
 from cz02_invoice import invoice, batch_day, stock_check, manual_reference
 from parcel_cases import choice, config, sample
@@ -90,6 +94,9 @@ def test_fixed_batch(at, created, ok):
     'url',
     [
         'http://cod.kuasuda.com/apicall',
+        'https://cod.kuasuda.com/apicall',
+        'http://cod.wy-spd.com/apicall',
+        'https://cod.wy-spd.com.example.invalid/apicall',
         'https://cod.kuasuda.com.evil.invalid/apicall',
         'https://user@cod.kuasuda.com/apicall',
         BASE + '?login',
@@ -101,7 +108,20 @@ def test_only_explicit_https_no_session_or_hu_fallback(url, monkeypatch):
     with pytest.raises(Hold, match='endpoint'):
         Cz02Client(account='lab', base_url=url, salt='fixture')
     with pytest.raises(Hold, match='credential'):
-        Cz02Client(account='lab', base_url=BASE, salt='')
+        Cz02Client(account='lab', base_url=BASE_URL, salt='')
+
+
+def test_v2_utf8_owner_and_signing_order():
+    fields = envelope([{'name': '文具 & Łódź'}], app_key='lab', api_salt='demo', owner_code='owner')
+    assert UUID(fields['requestId']).version == 4
+    assert datetime.strptime(fields['timestamp'], '%Y%m%d%H%M%S')
+    assert fields['data'] == '[{"name":"文具 & Łódź"}]'
+    text = (
+        f"appKey=lab&data={fields['data']}&ownerCode=owner&requestId={fields['requestId']}"
+        f"&timestamp={fields['timestamp']}&key=demo"
+    )
+    assert signed_fields(dict(fields, empty='', blank=None, sign='ignored'), 'demo') == fields['sign']
+    assert fields['sign'] == sha256(text.encode('utf-8')).hexdigest().upper()
 
 
 def test_inventory_and_write_guard():
@@ -129,7 +149,16 @@ def test_inventory_and_write_guard():
         api.inventory()
 
 
-def test_documented_status_without_customer_number_is_correlated_by_separate_track_lookup():
+def test_batch_does_not_assign_one_waybill_to_two_invoices():
+    remote = Portal()
+    row = remote.status('ONE8001')
+    remote.responses[STATUS].append(dict(row, invoiceCode='TWO8001'))
+    remote.responses[TRACKS].append(dict(remote.responses[TRACKS][0], orderNo='TWO8001'))
+    with pytest.raises(Hold, match='ambiguous'):
+        remote.client().lookup_many(['ONE8001', 'TWO8001'])
+
+
+def test_documented_status_matched_by_reference_and_waybill():
     server = Portal()
     api = server.client()
     assert api.lookup('ONE8001') is None
@@ -153,6 +182,40 @@ def test_documented_status_without_customer_number_is_correlated_by_separate_tra
     assert api.lookup('ONE8001') == result
 
 
+def test_batch_uses_customer_codes_not_position_or_presence_of_a_label():
+    remote = Portal()
+    api = remote.client()
+    first = remote.status('ONE8001')
+    track = remote.responses[TRACKS][0]
+    track['statusName'] = '未上线'
+    remote.responses[STATUS].insert(
+        0,
+        dict(
+            invoiceCode='ONE8002', pickCode='TRACK02', statusName='开始拣货', createTime=first['createTime']
+        ),
+    )
+    codes = ['ONE8001', 'ONE8002', 'ONE8003']
+    result = api.lookup_many(codes)
+    assert list(result) == codes and result['ONE8003'] is None
+    assert result['ONE8001']['status'] == 'shipped' and result['ONE8001']['carrier_phase'] == 'awaiting_scan'
+    assert result['ONE8002']['status'] == 'picking' and 'dispatched_at' not in result['ONE8002']
+    assert remote.calls == [(STATUS, {'invoiceCodes': codes}), (TRACKS, {'queryType': 1, 'queryNo': codes})]
+    track['statusName'] = '配送中'
+    assert api.lookup_many(codes)['ONE8001']['carrier_phase'] == 'in_transit'
+    track['statusName'] = '未上线'
+    first.pop('outboundTime')
+    with pytest.raises(Hold, match='proof'):
+        api.lookup_many(codes)
+
+
+@pytest.mark.parametrize('codes', [[], ['ONE8001', 'ONE8001'], [f'ONE{i}' for i in range(101)], ['BAD/REF']])
+def test_bad_batch_never_queries_warehouse(codes):
+    remote = Portal()
+    with pytest.raises(Hold):
+        remote.client().lookup_many(codes)
+    assert remote.calls == []
+
+
 @pytest.mark.parametrize(
     'bad',
     [
@@ -169,6 +232,7 @@ def test_documented_status_without_customer_number_is_correlated_by_separate_tra
         'different_account',
         'wrong_warehouse',
         'missing_ref',
+        'missing_invoice',
     ],
 )
 def test_never_use_conflicting_evidence(bad):
@@ -201,6 +265,8 @@ def test_never_use_conflicting_evidence(bad):
         a.update(storehouseCode='HU01')
     if bad == 'missing_ref':
         del b['orderNo']
+    if bad == 'missing_invoice':
+        del a['invoiceCode']
     with pytest.raises(Hold):
         server.client().lookup('ONE8001')
 
@@ -216,6 +282,9 @@ def test_never_use_conflicting_evidence(bad):
         Reply({'code': 0, 'message': 'private'}),
         Reply({'code': 1, 'datas': [dict(invoiceCode='ONE8001', errorMsg='private')]}),
         dict(pickCode='A', invoiceCode='OTHER'),
+        dict(pickCode='A', invoiceCode='ONE8001'),
+        [dict(pickCode='A', invoiceCode='OTHER')],
+        [dict(pickCode='A', invoiceCode='ONE8001')] * 2,
         None,
     ],
 )
@@ -244,14 +313,22 @@ def test_readonly_cli_never_falls_back_or_discloses_stock_or_credentials(monkeyp
 
     monkeypatch.setenv('WMS_SALT', 'old-credential')
     monkeypatch.setenv('KUASUDA_TOKEN', 'portal-only')
-    for k in ('CZ02_API_ACCOUNT', 'CZ02_API_SALT', 'CZ02_API_BASE_URL'):
+    for k in (
+        'CZ02_API_ACCOUNT',
+        'CZ02_API_SALT',
+        'CZ02_API_BASE_URL',
+        'CZ02_API_APP_KEY',
+        'CZ02_API_OWNER_CODE',
+    ):
         monkeypatch.delenv(k, raising=False)
     portal = Portal()
-    monkeypatch.setattr(requests.Session, 'post', lambda _, url, **kw: portal.post(url, **kw))
+    monkeypatch.setattr(
+        requests.Session, 'post', lambda _, url, **kw: portal.post(url.replace(BASE_URL, BASE), **kw)
+    )
     portal.trust_env = False
     assert main([]) == 2
     monkeypatch.setenv('CZ02_API_ACCOUNT', 'lab-only')
-    monkeypatch.setenv('CZ02_API_BASE_URL', BASE)
+    monkeypatch.setenv('CZ02_API_BASE_URL', BASE_URL)
     monkeypatch.setenv('CZ02_API_SALT', 'example-fixture')
     assert main([]) == 0 and portal.calls == []
     assert main(['--inventory']) == 0
@@ -263,7 +340,6 @@ def test_readonly_cli_never_falls_back_or_discloses_stock_or_credentials(monkeyp
 
 
 def test_no_proxy_leakage_or_unverified_redirect_with_real_request_serialization(monkeypatch):
-    import json
     import requests.adapters
 
     captured = []
@@ -280,11 +356,13 @@ def test_no_proxy_leakage_or_unverified_redirect_with_real_request_serialization
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', respond)
     monkeypatch.setenv('HTTPS_PROXY', 'http://other.invalid')
-    client = Cz02Client(account='lab', base_url=BASE, salt='test-value', allow_create=True)
+    client = Cz02Client(account='lab', base_url=BASE_URL, salt='test-value', allow_create=True)
     try:
         with pytest.raises(Hold, match='outcome_unknown'):
             client.create(payload())
     finally:
         client.close()
-    assert len(captured) == 1 and captured[0].url == BASE + INVOICE
-    assert captured[0].headers['salt'] == 'test-value' and json.loads(captured[0].body) == [payload()]
+    assert len(captured) == 1 and captured[0].url == BASE_URL + INVOICE
+    assert 'salt' not in captured[0].headers and b'test-value' not in captured[0].body
+    wire = json.loads(captured[0].body)
+    assert json.loads(wire['data']) == [payload()] and wire['sign'] == signed_fields(wire, 'test-value')

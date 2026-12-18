@@ -33,6 +33,8 @@
   {% for p in parcels %}
   <article>
     <div class="row"><h2>{{ p.service }}</h2><b>{{ labels.get(p.status,'待核实') }}</b></div>
+    {% if p.carrier_phase=='awaiting_scan' %}<p>尾程物流未上线，等待承运商扫描。仓库已出库，请勿重复发货。</p>
+    {% elif p.carrier_phase=='in_transit' %}<p>尾程物流配送中</p>{% endif %}
     {% if p.planned_day %}<p>截单批次　{{ p.planned_day }}（按北京上传时间，实际出库另核）</p>{% endif %}
     <div class="row"><div><small>仓库 {{ p.warehouse }}　·　{{ p.count }} 件</small><code>{{ p.ref }}</code></div>
       <div class="amount"><small>本包代收 · PLN</small><strong>{{ p.cod }}</strong></div></div>
