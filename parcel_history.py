@@ -77,9 +77,7 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
             try:
                 data, why = decide(group, None)
                 require(data, why)
-                require(
-                    isinstance(data.get('order_key'), str) and len(keys[data['order_key']]) == 1, 'identity'
-                )
+                require(isinstance(data.get('order_key'), str) and data['order_key'].strip(), 'identity')
                 require(
                     all(
                         digest(record) == digest(data)
@@ -117,6 +115,9 @@ def restore(conn, site, rule, orders, *, start, end, approvals=None):
                     )
                     report[oid] = dict(status='existing')
                     continue
+                # An exact local match keeps its identity. A second source row must
+                # never claim that key, and two unrecognized rows cannot race for it.
+                require(len(keys[data['order_key']]) == 1, 'identity')
                 historic_ok(data)
                 require(
                     not prior_activity(conn, oid)

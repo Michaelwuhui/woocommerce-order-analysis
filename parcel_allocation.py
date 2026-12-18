@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from parcel_inventory import batch_report, inventory_access, mapped_lines
 from parcel_promise import Hold, digest, positive, preferred_whole_order, promises, require
-from parcel_recovery import ID, operator, record, references, snapshot, time_window
+from parcel_recovery import ID, differences, operator, record, references, snapshot, time_window
 from parcel_store import ORDER_SELECT, approve_split, check_new, note, reserve, source, split_key
 from reconciliation_core import order_config, rows
 from shipping_review import SERVICES, parse
@@ -210,8 +210,12 @@ def check_snapshot(conn, order, cfg):
         'difference',
     )
     local = conn.execute('SELECT * FROM orders WHERE id=?', (order['id'],)).fetchone()
-    _, why = decide(group, dict(local))
-    require(why == 'repeat', 'difference')
+    latest, _ = decide(group, None)
+    require(latest and not differences(dict(local), latest), 'difference')
+    require(
+        all(digest(row) == digest(latest) for row in group if revision(row) == revision(latest)),
+        'difference',
+    )
 
 
 def allocation(conn, user, config, desk, oid):

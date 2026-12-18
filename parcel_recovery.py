@@ -175,6 +175,15 @@ def differences(local, source):
         found.append('修改时间')
     if local.get('date_created_gmt') != source.get('date_created_gmt'):
         found.append('下单时间')
+    if any(
+        (local.get(key) or None) != (source.get(key) or None) for key in ('date_paid', 'date_paid_gmt')
+    ) or bool(local.get('set_paid')) != bool(source.get('set_paid')):
+        found.append('付款标记或时间')
+    if any(
+        (local.get(key) or None) != (source.get(key) or None)
+        for key in ('date_completed', 'date_completed_gmt')
+    ):
+        found.append('完成时间')
     return found
 
 

@@ -170,6 +170,53 @@ def test_manual_upload_is_not_dispatch(case, status):
     assert not allocation(*args, '1-8001')['cards']
 
 
+def test_known_key_cannot_move_to_a_different_order(case):
+    c, ctx, desk, args = case
+    order(c, ctx, desk)
+    original = history(desk, 8001, 'processing', proof=False)
+    history(desk, 8002, order_key=original['order_key'])
+    assert groups(args) == {'1-8001': 'existing', '1-8002': 'conflict'}
+    assert not allocation(*args, '1-8001')['cards']
+    assert scalar(c, "SELECT status FROM orders WHERE id='1-8001'") == 'processing'
+    assert not scalar(c, "SELECT count(*) FROM orders WHERE id='1-8002'")
+
+
+def test_revoke_shipping_between_preview_and_confirm(case):
+    c, ctx, desk, _ = case
+    order(c, ctx, desk)
+    history(desk, 8011)
+    add_member(c)
+    ctx.cfg['users'].append(65)
+    ctx.cfg['sites']['1']['packages']['reviewers'].append(65)
+    c.execute('UPDATE users SET can_view_inventory=true WHERE id=65')
+    c.execute(
+        "INSERT INTO oms_warehouse_user_permissions(user_id,warehouse_id,can_view,can_ship) VALUES(65,62,true,true)"
+    )
+    args = (c, actor(c, 65), ctx.cfg, desk)
+    token = choose(args)['token']
+    proof = recovery(*args, 1)['rows'][0]['token']
+    c.execute("UPDATE oms_warehouse_user_permissions SET can_ship=false WHERE user_id=65 AND warehouse_id=62")
+    assert not recovery(*args, 1)['can_review']
+    assert not choose(args).get('token')
+    with pytest.raises(Hold):
+        apply(args, token)
+    with pytest.raises(Hold):
+        confirm_recovery(*args, 1, [proof])
+    assert not scalar(c, 'SELECT count(*) FROM parcel_desk_decisions')
+
+
+@pytest.mark.parametrize('twin', [False, True])
+def test_unchanged_time_does_not_mask_payment_change(case, twin):
+    c, ctx, desk, args = case
+    order(c, ctx, desk)
+    if twin:
+        history(desk, 8001, 'processing', proof=False)
+    history(desk, 8001, 'processing', proof=False, date_paid_gmt='2026-12-17T01:55:00')
+    assert groups(args) == {'1-8001': 'conflict'}
+    assert not allocation(*args, '1-8001')['cards']
+    assert not scalar(c, 'SELECT sum(reserved) FROM inv_stock')
+
+
 def test_scope_rechecked_before_save(case):
     c, ctx, desk, args = case
     add_member(c)
