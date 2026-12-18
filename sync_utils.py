@@ -297,13 +297,23 @@ WC_ORDER_FIELDS = [
 ]
 
 
-def upsert_orders_in_transaction(orders_data, connection):
+def upsert_orders_in_transaction(orders_data, connection, *, expected_site=None, expected_woo=None):
     """Write one bounded page without committing or swallowing failures."""
 
     filtered = [
         order for order in (orders_data or [])
         if order.get('status') != 'checkout-draft'
     ]
+    from sync_order_versions import pilot_sites, select_orders
+    guarded = pilot_sites()
+    resolved = {}
+    version_info = {}
+    if guarded:
+        filtered, resolved, skipped, note_ids = select_orders(
+            connection, filtered, guarded, expected_site, expected_woo,
+        )
+        if expected_site in guarded or skipped or note_ids:
+            version_info = {'version_skips': skipped, 'version_note_ids': note_ids}
     all_columns = WC_ORDER_FIELDS + ['woo_id', 'updated_at']
     placeholders = ', '.join(['?'] * len(all_columns))
     update_set = ', '.join(
@@ -323,7 +333,7 @@ def upsert_orders_in_transaction(orders_data, connection):
     now = datetime.now().isoformat()
     for order in filtered:
         woo_id = order.get('id')
-        site_id = site_id_for_source(connection, order.get('source'))
+        site_id = resolved.get(order.get('source')) or site_id_for_source(connection, order.get('source'))
         if site_id is None:
             raise ValueError(
                 f"unknown source for WooCommerce order {woo_id}"
@@ -385,18 +395,24 @@ def upsert_orders_in_transaction(orders_data, connection):
         'inserted': inserted,
         'changed': changed,
         'planning_candidates': planning_candidates,
+        **version_info,
     }
 
 
-def upsert_order_notes_in_transaction(notes_data, connection):
+def upsert_order_notes_in_transaction(notes_data, connection, *, order_result=None):
     """Upsert fetched order notes in the caller's page transaction."""
 
-    rows = []
+    allowed = (order_result or {}).get('version_note_ids')
+    skipped = (order_result or {}).get('version_skips', {})
+    rows, new_notes = [], []
     for note in notes_data or []:
         order_id = note.get('_local_order_id')
         if order_id is None or note.get('id') is None:
             continue
-        rows.append((
+        if allowed is not None and order_id not in allowed:
+            continue
+        target = new_notes if skipped.get(order_id) == 'repeat' else rows
+        target.append((
             note.get('id'),
             order_id,
             note.get('note', ''),
@@ -405,8 +421,17 @@ def upsert_order_notes_in_transaction(notes_data, connection):
             note.get('author', ''),
             bool(note.get('added_by_user', False)),
         ))
+    inserted = 0
+    for values in new_notes:
+        # A later fetch may include new notes on an unchanged order. It must
+        # never roll back the text of a note we already have.
+        cursor = connection.execute(
+            """INSERT INTO order_notes
+               (wc_note_id,order_id,note,date_created,customer_note,author,added_by_user)
+               VALUES (?,?,?,?,?,?,?) ON CONFLICT(order_id,wc_note_id) DO NOTHING""", values)
+        inserted += max(0, cursor.rowcount)
     if not rows:
-        return 0
+        return inserted
     connection.executemany(
         """
         INSERT INTO order_notes (
@@ -427,7 +452,7 @@ def upsert_order_notes_in_transaction(notes_data, connection):
         """,
         rows,
     )
-    return len(rows)
+    return len(rows) + inserted
 
 
 def run_post_commit_sync_actions(planning_candidates, *, strict=False):
@@ -465,7 +490,8 @@ def save_orders_to_db(orders_data, connection=None):
     finally:
         if own_connection and connection:
             connection.close()
-    run_post_commit_sync_actions(result['planning_candidates'])
+    if result['planning_candidates'] or 'version_skips' not in result:
+        run_post_commit_sync_actions(result['planning_candidates'])
     return result
 
 def fetch_orders_incrementally(wcapi, site_url, last_order_date=None, progress_callback=None, connection=None):

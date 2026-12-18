@@ -501,10 +501,14 @@ def apply_webhook_order_write(
     *,
     not_found: bool = False,
     db_path: str | None = None,
+    delivery_ids: list[int] | None = None,
 ) -> dict[str, Any]:
     """在串行写事务中持久化单笔订单并更新 Webhook 投递记录，随后触发下游动作。"""
     site_id = int(site_id)
     woo_order_id = int(woo_order_id)
+    from sync_order_versions import REASONS, delivery_limit
+    # Keep messages received after this fetch eligible for their own write.
+    limit_sql, refs = delivery_limit(site_id, delivery_ids)
     conn = get_db_conn(db_path)
     planning_candidates: list[dict[str, Any]] = []
     now_utc = datetime.now(timezone.utc)
@@ -515,8 +519,8 @@ def apply_webhook_order_write(
                 conn.execute(
                     "UPDATE woo_webhook_deliveries "
                     "SET status='ignored', error_message='站点已归档', processed_at=CURRENT_TIMESTAMP "
-                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching','error')",
-                    (site_id, woo_order_id),
+                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching','error')" + limit_sql,
+                    (site_id, woo_order_id, *refs),
                 )
                 conn.commit()
             return {"written": 0, "changed": 0, "ignored": "site_archived"}
@@ -526,8 +530,8 @@ def apply_webhook_order_write(
                 conn.execute(
                     "UPDATE woo_webhook_deliveries "
                     "SET status='ignored', error_message='源站订单不存在或已删除', processed_at=CURRENT_TIMESTAMP "
-                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching','error')",
-                    (site_id, woo_order_id),
+                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching','error')" + limit_sql,
+                    (site_id, woo_order_id, *refs),
                 )
                 conn.commit()
             return {"written": 0, "changed": 0, "ignored": "order_not_found"}
@@ -538,16 +542,29 @@ def apply_webhook_order_write(
                 conn.execute(
                     "UPDATE woo_webhook_deliveries "
                     "SET status='ignored', order_status=?, processed_at=CURRENT_TIMESTAMP "
-                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching','error')",
-                    (order_status, site_id, woo_order_id),
+                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching','error')" + limit_sql,
+                    (order_status, site_id, woo_order_id, *refs),
                 )
                 conn.commit()
             return {"written": 0, "changed": 0, "ignored": "draft_order"}
 
-        write_res = upsert_orders_in_transaction([order], conn)
+        write_res = upsert_orders_in_transaction(
+            [order], conn, expected_site=site_id, expected_woo=woo_order_id,
+        )
         if notes:
-            upsert_order_notes_in_transaction(notes, conn)
+            upsert_order_notes_in_transaction(notes, conn, order_result=write_res)
         planning_candidates = write_res.get("planning_candidates") or []
+        skipped = write_res.get("version_skips", {}).get(oid)
+        if skipped:
+            status = "ignored" if skipped in ("stale", "repeat") else "error"
+            if webhook_tables_exist(conn):
+                conn.execute(
+                    "UPDATE woo_webhook_deliveries SET status=?, order_oid=?, error_message=?, "
+                    "processed_at=CURRENT_TIMESTAMP WHERE site_id=? AND woo_order_id=?" + limit_sql,
+                    (status, oid, REASONS[skipped], site_id, woo_order_id, *refs),
+                )
+            conn.commit()
+            return {"written": 0, "changed": 0, "inserted": 0, "order_oid": oid, "ignored": skipped}
 
         if _is_postgres(conn):
             clear_site_failure(conn, site_id)
@@ -556,8 +573,8 @@ def apply_webhook_order_write(
             pending_rows = conn.execute(
                 "SELECT id, received_at FROM woo_webhook_deliveries "
                 "WHERE site_id=? AND woo_order_id=? "
-                "AND status IN ('queued','coalesced','fetching','error')",
-                (site_id, woo_order_id),
+                "AND status IN ('queued','coalesced','fetching','error')" + limit_sql,
+                (site_id, woo_order_id, *refs),
             ).fetchall()
             for row in pending_rows:
                 recv_dt = _parse_utc_timestamp(row["received_at"])
@@ -570,7 +587,7 @@ def apply_webhook_order_write(
                     "UPDATE woo_webhook_deliveries "
                     "SET status='synced', order_oid=?, order_status=?, latency_ms=?, "
                     "    error_message=NULL, processed_at=CURRENT_TIMESTAMP "
-                    "WHERE id=?",
+                    "WHERE id=?" + (" AND status='fetching'" if refs else ""),
                     (oid, order_status, latency_ms, row["id"]),
                 )
         conn.commit()
@@ -596,9 +613,12 @@ def apply_webhook_order_write(
 
 
 def mark_webhook_delivery_error(
-    site_id: int, woo_order_id: int, message: str, *, db_path: str | None = None
+    site_id: int, woo_order_id: int, message: str, *, db_path: str | None = None,
+    delivery_ids: list[int] | None = None,
 ) -> None:
     """当单笔订单多次回读仍失败时记录错误信息（后续仍由每小时自动同步兜底补齐）。"""
+    from sync_order_versions import delivery_limit
+    limit_sql, refs = delivery_limit(int(site_id), delivery_ids)
     conn = get_db_conn(db_path)
     try:
         if not webhook_tables_exist(conn):
@@ -606,8 +626,8 @@ def mark_webhook_delivery_error(
         conn.execute(
             "UPDATE woo_webhook_deliveries "
             "SET status='error', error_message=?, processed_at=CURRENT_TIMESTAMP "
-            "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching')",
-            (str(message or "")[:500], int(site_id), int(woo_order_id)),
+            "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced','fetching')" + limit_sql,
+            (str(message or "")[:500], int(site_id), int(woo_order_id), *refs),
         )
         conn.commit()
     except Exception:
