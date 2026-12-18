@@ -12,6 +12,22 @@ from test_parcels_postgres import scalar, check, receipt, dispatch
 pytestmark = guard
 
 
+def test_ignore_unscoped_rows_without_suppressing_authorized_orders(bench):
+    c, ctx, x = bench
+    args, a, b = planned(c, ctx, x)
+    c.execute("INSERT INTO warehouses(id,name,code,country) VALUES(83,'Outside','OUT83','CZ')")
+    c.execute(
+        """INSERT INTO orders(id,woo_id,source,warehouse_id) VALUES
+        ('1-1900',NULL,'https://site1.invalid',NULL),
+        ('2-9999',9999,'https://site1.invalid',NULL),
+        ('1-3000',3000,'https://site1.invalid',83)"""
+    )
+    for section in ('operations', 'notice'):
+        result = page(x, section, {})
+        assert [r['oid'] for r in result['rows']] == [args[0]]
+        assert not any(n in str(result) for n in ('1-1900', '2-9999', '1-3000'))
+
+
 def current(x):
     return page(x, 'operations', {})['rows'][0]
 

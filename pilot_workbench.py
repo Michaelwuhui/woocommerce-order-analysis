@@ -8,7 +8,7 @@ from flask import make_response, redirect, render_template, request, session, ur
 from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure, UniqueViolation
 
 from parcel_desk import enabled, fields
-from parcel_inventory import inventory_access, site_access
+from parcel_inventory import permitted, site_access
 from parcel_notices import audience, draft, render
 from parcel_promise import Hold, digest, require
 from parcel_recovery import operator, snapshot
@@ -75,14 +75,14 @@ def orders(ctx):
     records = rows(
         ctx.c,
         """SELECT id,woo_id,status,date_created_gmt,date_modified_gmt
-        FROM orders WHERE source=? ORDER BY id LIMIT 101""",
-        (ctx.rule['url'],),
+        FROM orders WHERE source=? AND woo_id>0 AND id=?||'-'||woo_id::text
+        ORDER BY id LIMIT 101""",
+        (ctx.rule['url'], str(ctx.site)),
     )
     require(len(records) <= 100, 'limit')
-    for r in records:
-        require(r['id'] == f"{ctx.site}-{r['woo_id']}", 'scope')
-        inventory_access(ctx.c, ctx.user, ctx.config, r['id'])
-    return records
+    # An old row with no site key or a different warehouse must not disable
+    # review of the local operator's other orders or show up in their totals.
+    return [r for r in records if permitted(ctx.c, ctx.user, ctx.config, r['id'])]
 
 
 def notices(ctx):
