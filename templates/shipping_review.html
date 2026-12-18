@@ -45,6 +45,9 @@
         <div class="buttons"><button type="submit">查询</button><a href="{{ url_for('shipping_review_page') }}">重置</a></div>
         <div class="help">按站点当地下单日筛选，最长 31 天。填写完整编号可跨日期查找。{% if not receipts_available %}当前范围未接入捷克 02 仓回执。{% endif %}</div>
     </form>
+    {% if workbench_sites %}
+    <p>{% for id in workbench_sites %}<a href="{{ url_for('warehouse_lab_page',site=id,section='checkout') }}">{{ sites[id] }} · 仓配演练</a>　{% endfor %}</p>
+    {% endif %}
     {% if desk_sites %}
     <p>{% for id,history in desk_sites.items() %}{% if history %}
       <a href="{{ url_for('parcel_desk_page', site=id) }}">{{ sites[id] }} · 核对断开期订单</a>　

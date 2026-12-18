@@ -1,0 +1,20 @@
+nav,.validate { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 0; }
+nav a { color:#24445d; background:white; padding:7px 13px; border-radius:9px; text-decoration:none; }
+nav a[aria-current],nav a:hover { background:#164966; color:white; }
+.choices { display:grid; gap:14px; grid-template-columns:repeat(3,minmax(0,1fr)); margin-bottom:18px; }
+.item { padding:12px 0; border-top:1px solid #e1e9ed; margin-top:12px; }
+.item input[type=number] { width:78px; padding:8px; border:1px solid #afc2d2; border-radius:6px; }
+.item span { margin-left:auto; text-align:right; font-size:14px; }
+.totals { background:#f1f6fa; padding:12px; border-radius:6px; margin:14px 0; }
+.stock { font-size:14px; color:#204d65; margin:4px 0; }
+.validate { justify-content:flex-end; gap:16px; }
+article > small { margin-top:9px; }
+@media(max-width:680px) {
+  .choices { grid-template-columns:1fr; gap:9px; }
+  .item,.row { flex-wrap:wrap; gap:8px; }
+  .item input[type=number] { width:64px; }
+  .item span { font-size:13px; }
+  .validate { flex-direction:column; }
+  .validate button { width:100%; }
+  nav a { padding:6px 9px; font-size:14px; }
+}

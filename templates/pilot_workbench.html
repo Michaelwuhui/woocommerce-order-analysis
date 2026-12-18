@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ sections[section] }} · 仓配演练</title>
+<link rel="stylesheet" href="{{ url_for('static',filename='css/parcel_desk.css') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='css/pilot_workbench.css') }}"></head>
+<body>
+{% macro confirm(token,text,action=section) %}
+{% if review and token %}<form method="post" class="validate">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="token" value="{{ token }}">
+  <input type="hidden" name="action" value="{{ action }}">
+  <label class="check"><input type="checkbox" name="confirmed" value="yes" required>已核实模拟数据</label>
+  <button type="submit">{{ text }}</button>
+</form>{% endif %}
+{% endmacro %}
+<main>
+<header><span>仓配演练　/　站点 {{ site }}</span><span class="lab">隔离试验</span></header>
+<nav>{% for slug,title in sections.items() %}<a {% if section==slug %}aria-current="page"{% endif %} href="{{ url_for('warehouse_lab_page',section=slug,site=site) }}">{{ title }}</a>{% endfor %}</nav>
+<div class="mast"><h1>{{ sections[section] }}</h1><a href="{{ url_for('shipping_review_page',site=site) }}">返回仓配核对</a></div>
+{% if result %}<p class="notice success">{{ result }}</p>{% endif %}
+{% if section=='checkout' %}
+<article>
+<form method="get">
+<div class="choices">
+{% for key,title,opts in [('layout','结账方式',view.layouts),('payment','付款方式',view.payments),('destination','模拟收件资料',view.destinations)] %}
+<label>{{ title }}<select name="{{ key }}">{% for code,label in opts.items() %}<option value="{{ code }}" {% if view['values'][key]==code %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+{% endfor %}
+</div>
+{% for item in view.products %}<label class="row item"><strong>{{ item.name }}</strong><span>{{ item.price }} PLN / 件</span>
+<input aria-label="{{ item.name }}的购买数量" type="number" name="{{ item.key }}" value="{{ item.qty }}" min="0" max="999" required></label>{% endfor %}
+<button type="submit">重算配送与库存</button>
+</form>
+{% if view.profile %}<small>样本站点　{{ view.profile.version }}　·　{{ view.profile.delivery }}　·　{{ view.profile.gateway }}</small>{% endif %}
+</article>
+<p class="notice">{{ view.message }}</p>
+{% for offer in view.options %}
+<article class="{{ 'preferred' if offer.allowed }}">
+<div class="row"><h2>{{ offer.service }}</h2><b class="pill {{ 'green' if offer.allowed }}">{{ '可整单配送' if offer.allowed else '不可选' }}</b></div>
+{% if offer.reason %}<p class="blocked">{{ offer.reason }}</p>{% endif %}
+{% for lane in offer.lanes %}
+<div class="row item"><strong>{{ lane.name }}</strong><span>{{ '满足整单' if lane.valid else lane.reason }}</span></div>
+{% for info in lane.inventory %}
+<small>{{ info.sku }} · {{ info.pool or '货权待核' }} · 需 {{ info.need }} 件</small>
+{% if info.problem %}<p>{{ info.problem }}</p>{% else %}
+<p class="stock">实物 {{ info.stock }}　已预留 {{ info.reserved }}　安全库存 {{ info.buffer }}　<strong>本货盘可售 {{ info.sell }} 件</strong></p>
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% if offer.allowed %}
+<div class="totals"><small>商品 {{ offer.cost.goods }}　优惠 −{{ offer.cost.discount }}　税费 +{{ offer.cost.tax }}　运费 +{{ offer.cost.fee }}</small>
+<strong>合计 {{ offer.cost.due }} PLN　·　代收 {{ offer.cost.cod }} PLN</strong></div>
+{{ confirm(offer.token,'复核并保存模拟承诺') }}
+{% endif %}
+</article>
+{% endfor %}
+{% elif section=='notice' %}
+<p class="notice">仅预览本站现有负责人群的包裹进度。历史补录保持静默，不会发出消息。</p>
+{% for row in view.rows %}
+<article><div class="row"><h2>{{ row.oid }}</h2><b class="pill {{ 'green' if row.token }}">{{ row.label }}</b></div>
+{% if row.preview %}<p class="totals">{{ row.preview }}</p>{% endif %}<small>{{ row.reason }}</small>
+{{ confirm(row.token,'演练生成草稿') }}</article>
+{% else %}<p>暂无样本。</p>{% endfor %}
+{% endif %}
+<footer>本地合成样本　·　不提交独立站、仓库、企业微信或 OpenBot</footer>
+</main></body></html>

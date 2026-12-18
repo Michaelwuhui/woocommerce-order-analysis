@@ -122,3 +122,15 @@ CREATE TABLE IF NOT EXISTS parcel_notice_drafts (
     recorded_at timestamptz NOT NULL DEFAULT now(),
     UNIQUE(order_id, target_key, revision_hash)
 );
+
+-- Private simulations only. No publishing worker consumes these records.
+CREATE TABLE IF NOT EXISTS parcel_lab_events (
+    seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    site_id bigint NOT NULL REFERENCES sites(id),
+    reviewer_id bigint NOT NULL REFERENCES users(id),
+    order_id text REFERENCES orders(id),
+    kind text NOT NULL,
+    event_key text NOT NULL UNIQUE,
+    detail text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);

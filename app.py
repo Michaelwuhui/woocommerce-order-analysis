@@ -17624,6 +17624,16 @@ def _manual_partner_only_warehouse_scope(conn, user_id, permission='can_view'):
     )
 
 
+@app.route('/shipping/lab/<int:site>/<section>', methods=['GET', 'POST'])
+@login_required
+@shipping_view_required
+def warehouse_lab_page(site, section):
+    if not app.testing or not app.config.get('WOO_PARCEL_DESK'):
+        return '未开放此入口', 404
+    from pilot_workbench import response
+    return _private_parcel_response(response(app, get_db_connection(), current_user, site, section))
+
+
 @app.route('/shipping/recovery/<int:site>', methods=['GET', 'POST'])
 @app.route('/shipping/allocation/<oid>', methods=['GET', 'POST'])
 @login_required
@@ -17695,6 +17705,8 @@ def shipping_review_page():
             if app.config.get('WOO_PARCEL_DESK'):
                 from parcel_desk import links
                 review['desk_sites'] = links(app, conn, current_user, review['sites'])
+                review['workbench_sites'] = [s for s in review['desk_sites']
+                    if app.config['WOO_PARCEL_DESK']['sites'][str(s)].get('workbench')]
     except PermissionError:
         return private('无核对权限', 403)
     except BadFilter as error:
