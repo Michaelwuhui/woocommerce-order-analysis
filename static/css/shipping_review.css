@@ -1,0 +1,98 @@
+* { box-sizing: border-box }
+:root { color-scheme: light; --ink: #132f41; --muted: #526a7b; --line: #dae3e8; --accent: #05685f }
+body { margin: 0; background: #f3f6f8; font: 14px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; color: var(--ink); font-variant-numeric: tabular-nums }
+a { color: var(--accent); text-decoration: none }
+a:hover { text-decoration: underline }
+a:focus-visible, button:focus-visible, summary:focus-visible, select:focus, input:focus { outline: 3px solid #31aaab; outline-offset: 1px }
+h1,h2,h3,p,ul { margin: 0 }
+.frame { width: min(1320px, 94%); margin: auto }
+.mast { background: #122f43; color: white }
+.mast-inner, .heading, .caption, .metric, .buttons, .pager { display: flex; justify-content: space-between; align-items: center; gap: 12px }
+.mast-inner { min-height: 48px }
+.brand { letter-spacing: .02em; font-weight: 600 }
+.brand b { color: #78cac6; padding: 0 6px }
+.back { color: #e9f6f7 }
+.heading { margin: 26px 0 20px; align-items: end }
+h1 { font-size: 26px; line-height: 1.4; margin-bottom: 6px }
+h2 { font-size: 18px }
+h2 span { font-size: 15px; color: var(--muted); font-weight: 500 }
+.heading p, .caption p, small, .help, footer, .empty p { color: var(--muted); font-size: 13px }
+.timestamp { white-space: nowrap }
+.readonly { display: inline-block; font-size: 12px; border: 1px solid #b6d9d5; background: #e7f5f3; color: #09605a; padding: 2px 9px; border-radius: 6px; vertical-align: middle; margin: 0 0 4px 4px }
+.filters, .metric, .list, .notice { background: white; border: 1px solid var(--line); border-radius: 12px }
+.filters { padding: 18px 20px 14px; display: grid; gap: 12px; grid-template-columns: 1.3fr 1.1fr 1fr 150px 150px 1fr auto }
+label { min-width: 0; font-size: 13px; font-weight: 600 }
+select, input, button { font: inherit; font-weight: 400; height: 38px; color: var(--ink); background: white; border-radius: 7px; border: 1px solid #c9d6dd; min-width: 0 }
+select, input { margin-top: 6px; width: 100%; padding: 0 8px; display: block; text-overflow: ellipsis }
+.buttons { align-self: end; justify-content: start; font-size: 13px; white-space: nowrap }
+button { background: var(--accent); color: white; cursor: pointer; padding: 0 20px; font-weight: 600; border: none }
+button:hover { background: #004f47 }
+.help { grid-column: 1 / -1; font-size: 12px }
+.totals { display: grid; grid-template-columns: repeat(4,1fr); gap: 14px; margin: 18px 0 28px }
+.metric { padding: 14px 20px; color: var(--ink); font-weight: 600 }
+.metric strong { font-size: 25px; line-height: 1.35 }
+.metric[aria-current], .metric:hover { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); text-decoration: none; background: #f4fcfa }
+.action { --tone: #a03922; --tint: #ffebe3 }
+.watch { --tone: #835600; --tint: #fff2cf }
+.clear { --tone: #07675b; --tint: #dcf5ed }
+.metric:not(.all) span::before { display: inline-block; content: ""; width: 8px; height: 8px; margin: 0 9px 1px 0; border-radius: 50%; background: var(--tone) }
+.caption { margin: 0 2px 12px }
+.list { overflow: clip }
+.columns { display: grid; grid-template-columns: 1.2fr 1.3fr 1.25fr 2.15fr 1fr 14px; padding: 16px 22px; gap: 18px; align-items: center; overflow-wrap: anywhere }
+.headings { font-size: 12px; color: var(--muted); font-weight: 600; padding-block: 11px; background: #eaf0f4 }
+.item { border-top: 1px solid #e3eaf0 }
+summary { list-style: none; cursor: pointer }
+summary::-webkit-details-marker { display: none }
+summary:hover, details[open] summary { background: #f1faf8 }
+small { display: block; font-size: 12px; margin-top: 2px }
+.identity strong { font-size: 16px; font-weight: 650 }
+.labels { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--muted) }
+.labels b { padding: 3px 9px; border-radius: 6px; background: var(--tint); color: var(--tone) }
+.age { font-size: 13px }
+.chevron { border: solid #627c87; width: 9px; height: 9px; border-width: 0 2px 2px 0; transform: rotate(45deg); justify-self: end }
+details[open] .chevron { transform: rotate(225deg) }
+.evidence { background: #f7fafb; display: grid; grid-template-columns: 1fr 1.35fr; padding: 17px 25px 20px; gap: 22px; font-size: 13px; border-top: 1px dashed #d8e4e4 }
+.evidence h3 { font-size: 13px; color: var(--accent); margin-bottom: 6px }
+.evidence ul { padding-left: 17px }
+.related, .parcel { margin-top: 8px; overflow-wrap: anywhere }
+.related a { display: inline-block; font-weight: 600; margin-right: 6px; text-decoration: underline }
+.evidence p { margin-top: 6px }
+.evidence div:first-child p { color: var(--muted); font-size: 12px }
+.notice, .empty { padding: 36px 18px; text-align: center }
+.notice { margin-top: 20px }
+.pager { justify-content: center; margin-top: 16px }
+.pager a { padding: 6px 12px; border: 1px solid #b9d1d1; border-radius: 6px; background: white }
+footer { padding: 20px 2px 32px; font-size: 12px }
+footer p + p { margin-top: 4px }
+@media(max-width: 1140px) {
+    .filters { grid-template-columns: repeat(4,minmax(0,1fr)) }
+    .order-filter { grid-column: span 2 }
+    .columns { gap: 10px; padding-inline: 14px }
+    .metric { padding: 14px }
+}
+@media(max-width: 820px) {
+    .heading, .caption { display: block }
+    .timestamp, .caption p { margin-top: 6px }
+    .filters { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 13px; gap: 10px }
+    .order-filter { grid-column: auto }
+    .buttons { grid-column: 1 / -1 }
+    .buttons button { flex: 1 }
+    .buttons a { padding: 0 14px }
+    .totals { grid-template-columns: repeat(2,1fr); gap: 9px; margin: 12px 0 19px }
+    .metric { padding: 12px; font-size: 13px; gap: 4px }
+    .metric strong { font-size: 20px }
+    .metric:not(.all) span::before { margin-right: 5px }
+    .headings { display: none }
+    .item:first-of-type { border-top: 0 }
+    .columns:not(.headings) { grid-template-columns: minmax(0,1fr) minmax(0,1fr) 10px; grid-template-areas: "id label toggle" "route age age" "latest latest latest"; padding: 15px; gap: 9px }
+    .identity { grid-area: id }
+    .route { grid-area: route }
+    .chevron { grid-area: toggle }
+    .labels { grid-area: label; justify-content: end }
+    .age { grid-area: age; text-align: right; color: var(--muted) }
+    .latest { grid-area: latest; font-size: 13px; padding-top: 9px; border-top: 1px dashed var(--line) }
+    .latest small { display: inline; margin-left: 8px }
+    .evidence { grid-template-columns: 1fr; gap: 13px; padding: 14px 16px }
+    .heading { margin: 18px 0 12px }
+    h1 { font-size: 22px }
+}

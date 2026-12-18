@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>发货异常核对 · CFWorks</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/shipping_review.css') }}">
+</head>
+<body>
+<header class="mast">
+    <div class="frame mast-inner">
+        <a class="back" href="{{ url_for('shipping') }}">‹　发货管理</a>
+        <span class="brand">CFWorks <b>/</b> 仓配</span>
+    </div>
+</header>
+<main class="frame">
+    <div class="heading">
+        <div><h1>发货异常核对 <span class="readonly">仅查看</span></h1>
+            <p>按订单汇总。展开一行，查看各项证据、建议核对人和下一步。</p>
+        </div>
+        {% if not error %}<p class="timestamp">读取于 {{ now.strftime('%m-%d %H:%M') }} 北京时间</p>{% endif %}
+    </div>
+    {% if error %}
+    <div class="notice">{{ error }}　<a href="{{ url_for('shipping_review_page') }}">重置筛选</a></div>
+    {% else %}
+    <form class="filters" method="get">
+        <label>站点
+            <select name="site"><option value="">全部授权站点</option>
+            {% for id, host in sites|dictsort %}<option value="{{ id }}" {% if choice.site == id|string %}selected{% endif %}>{{ host }}</option>{% endfor %}
+            </select>
+        </label>
+        <label>仓库
+            <select name="warehouse"><option value="">全部授权仓库</option>
+            {% for id, name in warehouses|dictsort %}<option value="{{ id }}" {% if choice.warehouse == id|string %}selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+        </label>
+        <label>原因
+            <select name="reason"><option value="">全部原因</option>
+            {% for key, reason in reasons.items() %}<option value="{{ key }}" {% if choice.reason == key %}selected{% endif %}>{{ reason[0] }}</option>{% endfor %}
+            </select>
+        </label>
+        <label>下单日 · 从<input type="date" name="from" value="{{ choice['from'] }}"></label>
+        <label>至<input type="date" name="to" value="{{ choice.to }}"></label>
+        <label class="order-filter">完整订单编号<input name="order" type="search" value="{{ choice.order }}" maxlength="39" placeholder="例 12-301" autocomplete="off"></label>
+        <div class="buttons"><button type="submit">查询</button><a href="{{ url_for('shipping_review_page') }}">重置</a></div>
+        <div class="help">按站点当地下单日筛选，最长 31 天。填写完整编号可跨日期查找。{% if not receipts_available %}当前范围未接入捷克 02 仓回执。{% endif %}</div>
+    </form>
+    {% if too_many %}
+    <p class="notice">范围超过 2,000 笔订单，未显示部分结果。请选择更短日期或单个站点。</p>
+    {% else %}
+    <nav class="totals" aria-label="按进度筛选">
+        {% for key in ('all','action','watch','clear') %}
+        <a href="{{ link(group=key) }}" class="metric {{ key }}" {% if choice.group == key %}aria-current="page"{% endif %}>
+            <span>{{ groups[key] }}</span><strong>{{ counts[key] }}</strong>
+        </a>
+        {% endfor %}
+    </nav>
+    <div class="caption">
+        <h2>{{ groups[choice.group] }}<span> · {{ total }} 单</span></h2>
+        <p>在 {{ scanned }} 笔可见订单中核对，待处理优先，按等待时间从长到短排列。</p>
+    </div>
+    <section class="list" aria-label="核对明细">
+        {% if rows %}
+        <div class="columns headings" aria-hidden="true">
+            <span>订单 / 站点</span><span>仓库 / 配送</span><span>核对原因</span><span>最近记录</span><span>已等待</span><span></span>
+        </div>
+        {% for row in rows %}
+        <details class="item {{ row.group }}">
+            <summary class="columns">
+                <span class="identity"><strong>{{ row.oid }}</strong><small>{{ sites[row.site] }}</small></span>
+                <span class="route">{{ row.warehouse_names|join('、') or '未分仓' }}<small>{{ row.service }}</small></span>
+                <span class="labels">
+                    <b>{{ row.reasons[0][0] if row.reasons else '已核实' }}</b>
+                    {% if row.reasons|length > 1 %}<span>另 {{ row.reasons|length - 1 }} 项</span>{% endif %}
+                </span>
+                <span class="latest">{{ row.evidence[0] }}{% if row.latest %}<small>{{ row.latest.strftime('%m-%d %H:%M:%S' if row.has_receipt else '%m-%d %H:%M') }}</small>{% endif %}</span>
+                <span class="age">{{ row.age }}</span><span class="chevron" aria-hidden="true"></span>
+            </summary>
+            <div class="evidence">
+                <div>
+                    <h3>核对依据</h3>
+                    <ul>{% for text in row.evidence %}<li>{{ text }}</li>{% endfor %}</ul>
+                    {% if row.related %}
+                    <div class="related">同运单的可见订单（最多列 4 笔）
+                        {% for oid in row.related %}<a href="{{ url_for('shipping_review_page', order=oid) }}">{{ oid }}</a>{% endfor %}
+                    </div>
+                    {% endif %}
+                    <p>履约包裹 {{ row.packages }}　发货日志 {{ row.log_count }}　待同步日志 {{ row.pending_count }}</p>
+                    {% for warehouse, carrier, status, stamp in row.package_details %}
+                    <div class="parcel">包裹 {{ loop.index }} · {{ warehouse }} · {{ carrier }} · {{ status }}{% if stamp %}（{{ stamp.strftime('%m-%d %H:%M') }}）{% endif %}</div>
+                    {% endfor %}
+                </div>
+                <div>
+                    <h3>建议核对人及处理方式</h3>
+                    {% for name, owner, note in row.reasons %}
+                    <p><strong>{{ owner }} · {{ name }}</strong><br>{{ note }}</p>
+                    {% else %}
+                    <p>本次记录已有对应凭证。源站写入确认仅说明同步完成，妥投和回款另行核实。</p>
+                    {% endfor %}
+                </div>
+            </div>
+        </details>
+        {% endfor %}
+        {% else %}
+        <div class="empty"><strong>当前条件下没有可见的核对记录</strong><p>这里只列出异常、待出库回执与核实过的记录。可更换日期或重置筛选。</p></div>
+        {% endif %}
+    </section>
+    {% if pages > 1 %}
+    <nav class="pager" aria-label="分页">
+        {% if choice.page > 1 %}<a href="{{ link(page=choice.page-1) }}">上一页</a>{% endif %}
+        <span>第 {{ choice.page }} / {{ pages }} 页</span>
+        {% if choice.page < pages %}<a href="{{ link(page=choice.page+1) }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+    <footer>
+        <p>仅查看系统现有记录。重复运单在本人可见的全部试点订单内比对。日志和包裹可能对应同一笔发货，不能相加。</p>
+        <p>时间按北京显示，等待时长从可核实的异常记录算起。捷克 02 仓在 15:00 及之前受理的订单计划当日处理，之后计划次日处理。实际出库以仓库凭证为准。</p>
+    </footer>
+    {% endif %}
+    {% endif %}
+</main>
+</body>
+</html>

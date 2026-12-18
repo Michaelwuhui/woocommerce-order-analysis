@@ -88,6 +88,7 @@ from sync_runtime_status import (
 )
 
 app = Flask(__name__)
+app.config['WOO_SHIPPING_REVIEW'] = os.getenv('WOO_SHIPPING_REVIEW', '')
 app.secret_key = os.getenv("FLASK_SECRET_KEY")
 if not app.secret_key:
     if sqlite3.is_postgres_backend():
@@ -17622,6 +17623,40 @@ def _manual_partner_only_warehouse_scope(conn, user_id, permission='can_view'):
         for row in allowed
     )
 
+@app.route('/shipping/review')
+@login_required
+@shipping_view_required
+def shipping_review_page():
+    """Optional internal review. No live verification or mutation on a page view."""
+    from shipping_review_store import BadFilter, load_report, pilot
+
+    def private(body, status):
+        response = make_response(body, status)
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        return response
+
+    rules = pilot(current_user, app.config['WOO_SHIPPING_REVIEW'])
+    if not rules:
+        return private('未开放此入口', 404)
+    conn = get_db_connection()
+    try:
+        review = load_report(conn, current_user, rules, request.args)
+    except PermissionError:
+        return private('无核对权限', 403)
+    except BadFilter as error:
+        return private(render_template('shipping_review.html', error=str(error)), 400)
+    except Exception as error:
+        app.logger.warning('Shipping review unavailable (%s)', type(error).__name__)
+        return private('核对数据暂不可用，请稍后重试。', 503)
+    finally:
+        conn.close()
+    return private(render_template('shipping_review.html', **review), 200)
+
+
 @app.route('/shipping')
 @login_required
 @shipping_view_required
@@ -17716,8 +17751,17 @@ def shipping():
         'since': auto_confirm_returned_since,
     }
 
+    show_shipping_review = False
+    if app.config.get('WOO_SHIPPING_REVIEW'):
+        from shipping_review_store import pilot, scope
+        try:
+            rules = pilot(current_user, app.config['WOO_SHIPPING_REVIEW'])
+            show_shipping_review = bool(scope(conn, current_user, rules)[0])
+        except Exception as error:
+            app.logger.warning('Shipping review hidden (%s)', type(error).__name__)
     conn.close()
     return render_template('shipping.html', carriers=carriers, managers=managers, sites=sites,
+                           show_shipping_review=show_shipping_review,
                            all_countries=all_countries, is_super_admin=(current_user.username == 'admin'),
                            has_au_access=_has_au_access(), auto_confirm_enabled=auto_confirm_enabled,
                            auto_confirm_stats=auto_confirm_stats,
