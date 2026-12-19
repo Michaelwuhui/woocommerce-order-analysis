@@ -1,0 +1,642 @@
+[
+  {
+    "sku": "40K-BOI",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Blueberry On Ice",
+    "name": "Fumot Leopard 40K Puffs - Blueberry On Ice"
+  },
+  {
+    "sku": "40K-BR",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Blueberry Raspberry",
+    "name": "Fumot Leopard 40K Puffs - Blueberry Raspberry"
+  },
+  {
+    "sku": "40K-BRGB",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Blue Razz Gummy Bear",
+    "name": "Fumot Leopard 40K Puffs - Blue Razz Gummy Bear"
+  },
+  {
+    "sku": "40K-CI",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Cola Ice",
+    "name": "Fumot Leopard 40K Puffs - Cola Ice"
+  },
+  {
+    "sku": "40K-KPFG",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Kiwi Passion Fruit Guava",
+    "name": "Fumot Leopard 40K Puffs - Kiwi Passion Fruit Guava"
+  },
+  {
+    "sku": "40K-LL",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Lemon & Lime",
+    "name": "Fumot Leopard 40K Puffs - Lemon & Lime"
+  },
+  {
+    "sku": "40K-MB",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Mixed Berries",
+    "name": "Fumot Leopard 40K Puffs - Mixed Berries"
+  },
+  {
+    "sku": "40K-MPF",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Mango Passion Fruit",
+    "name": "Fumot Leopard 40K Puffs - Mango Passion Fruit"
+  },
+  {
+    "sku": "40K-PB",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Peach Berry",
+    "name": "Fumot Leopard 40K Puffs - Peach Berry"
+  },
+  {
+    "sku": "40K-PFK",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Passion Fruit Kiwi",
+    "name": "Fumot Leopard 40K Puffs - Passion Fruit Kiwi"
+  },
+  {
+    "sku": "40K-PI",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Pineapple Ice",
+    "name": "Fumot Leopard 40K Puffs - Pineapple Ice"
+  },
+  {
+    "sku": "40K-PL",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Pink Lemonade",
+    "name": "Fumot Leopard 40K Puffs - Pink Lemonade"
+  },
+  {
+    "sku": "40K-SI",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Strawberry Ice",
+    "name": "Fumot Leopard 40K Puffs - Strawberry Ice"
+  },
+  {
+    "sku": "40K-SW",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Strawberry Watermelon",
+    "name": "Fumot Leopard 40K Puffs - Strawberry Watermelon"
+  },
+  {
+    "sku": "40K-WB",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Watermelon Bubblegum",
+    "name": "Fumot Leopard 40K Puffs - Watermelon Bubblegum"
+  },
+  {
+    "sku": "40K-WI",
+    "brand": "Fumot",
+    "series": "Fumot Leopard 40K Puffs",
+    "puff_count": 40000,
+    "flavor": "Watermelon Ice",
+    "name": "Fumot Leopard 40K Puffs - Watermelon Ice"
+  },
+  {
+    "sku": "9K-BI",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Blueberry Ice",
+    "name": "Fumot RandM Tornado 9000 Puffs - Blueberry Ice"
+  },
+  {
+    "sku": "9K-BR",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Blueberry Raspberry",
+    "name": "Fumot RandM Tornado 9000 Puffs - Blueberry Raspberry"
+  },
+  {
+    "sku": "9K-BRI",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Blue Razz Ice",
+    "name": "Fumot RandM Tornado 9000 Puffs - Blue Razz Ice"
+  },
+  {
+    "sku": "9K-CM",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Cool Mint",
+    "name": "Fumot RandM Tornado 9000 Puffs - Cool Mint"
+  },
+  {
+    "sku": "9K-G",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Grape",
+    "name": "Fumot RandM Tornado 9000 Puffs - Grape"
+  },
+  {
+    "sku": "9K-KPFG",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Kiwi Passion Fruit Guava",
+    "name": "Fumot RandM Tornado 9000 Puffs - Kiwi Passion Fruit Guava"
+  },
+  {
+    "sku": "9K-LL",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Lemon&Lime",
+    "name": "Fumot RandM Tornado 9000 Puffs - Lemon&Lime"
+  },
+  {
+    "sku": "9K-MB",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Mixed Berries",
+    "name": "Fumot RandM Tornado 9000 Puffs - Mixed Berries"
+  },
+  {
+    "sku": "9K-PL",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Pink Lemonade",
+    "name": "Fumot RandM Tornado 9000 Puffs - Pink Lemonade"
+  },
+  {
+    "sku": "9K-PMP",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Peachy Mango Pineapple",
+    "name": "Fumot RandM Tornado 9000 Puffs - Peachy Mango Pineapple"
+  },
+  {
+    "sku": "9K-SI",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Strawberry Ice",
+    "name": "Fumot RandM Tornado 9000 Puffs - Strawberry Ice"
+  },
+  {
+    "sku": "9K-SW",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Strawberry Watermelon",
+    "name": "Fumot RandM Tornado 9000 Puffs - Strawberry Watermelon"
+  },
+  {
+    "sku": "9K-WBG",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Watermelon Bubble Gum",
+    "name": "Fumot RandM Tornado 9000 Puffs - Watermelon Bubble Gum"
+  },
+  {
+    "sku": "9K-WI",
+    "brand": "Fumot",
+    "series": "Fumot RandM Tornado 9000 Puffs",
+    "puff_count": 9000,
+    "flavor": "Watermelon Ice",
+    "name": "Fumot RandM Tornado 9000 Puffs - Watermelon Ice"
+  },
+  {
+    "sku": "U180K-BCSTPW",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Blue Razz Lemonade / Cherry Berry / Strawberry Banana / Triple Melon / Peach Mango Pineapple / Watermelon Ice",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Blue Razz Lemonade / Cherry Berry / Strawberry Banana / Triple Melon / Peach Mango Pineapple / Watermelon Ice"
+  },
+  {
+    "sku": "U180K-CPBSLW",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Cheesecake / Pineapple Lemon / Blueberry Sour Raspberry / Strawberry Mango / Lemon Lime / Watermelon Coconut",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Cheesecake / Pineapple Lemon / Blueberry Sour Raspberry / Strawberry Mango / Lemon Lime / Watermelon Coconut"
+  },
+  {
+    "sku": "U180K-LCPMDS",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Lychee Ice / Cheesecake / Pina Colada / Mixed Berry / Dragonfruit Banana Cherry / Strawberry Watermelon",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Lychee Ice / Cheesecake / Pina Colada / Mixed Berry / Dragonfruit Banana Cherry / Strawberry Watermelon"
+  },
+  {
+    "sku": "U180K-PLLMSB",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Pina Colada / Love 66 / Lime Passion Fruit / Monster Mango / Strawberry Ice / Blackberry Blueberry Ice",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Pina Colada / Love 66 / Lime Passion Fruit / Monster Mango / Strawberry Ice / Blackberry Blueberry Ice"
+  },
+  {
+    "sku": "U180K-PRCSSS",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Pineapple Apple Pear / Red Bull / Cherry Cola / Solo / Strawberry Kiwi / Sex On The Beach",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Pineapple Apple Pear / Red Bull / Cherry Cola / Solo / Strawberry Kiwi / Sex On The Beach"
+  },
+  {
+    "sku": "U180K-SLWPSH",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Strawberry Banana / Lemon Lime / Watermelon Ice / Peach Mango Pineapple / Sour Triple Berry / Hami Melon",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Strawberry Banana / Lemon Lime / Watermelon Ice / Peach Mango Pineapple / Sour Triple Berry / Hami Melon"
+  },
+  {
+    "sku": "U180K-SMCCBS",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "San Francisco / Mixed Berry / Coco Loco / Cherry Lemon / Black Ice Dragonfruit / Strawberry Kiwi",
+    "name": "UMIN SIXLER 6in1 180K Puffs - San Francisco / Mixed Berry / Coco Loco / Cherry Lemon / Black Ice Dragonfruit / Strawberry Kiwi"
+  },
+  {
+    "sku": "U180K-SRHLPF",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Sex On The Beach / Raspberry Watermelon / Happy Ranch / Lemon Peach / Pink Lemonade / Fizzy Cherry",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Sex On The Beach / Raspberry Watermelon / Happy Ranch / Lemon Peach / Pink Lemonade / Fizzy Cherry"
+  },
+  {
+    "sku": "U180K-TWJGLC",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Triple Cherry / Watermelon Bubblegum / Juicy Peach Ice / Grapefruit Refresher / Love66 / Cocoo Loco",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Triple Cherry / Watermelon Bubblegum / Juicy Peach Ice / Grapefruit Refresher / Love66 / Cocoo Loco"
+  },
+  {
+    "sku": "U180K-WKMPCS",
+    "brand": "UMIN",
+    "series": "UMIN SIXLER 6in1 180K Puffs",
+    "puff_count": 180000,
+    "flavor": "Watermelon Cherry / Kiwi Passion Fruit Guava / Mango Peach / Pink Lemonade / Coconut Melon / Sakura Grape",
+    "name": "UMIN SIXLER 6in1 180K Puffs - Watermelon Cherry / Kiwi Passion Fruit Guava / Mango Peach / Pink Lemonade / Coconut Melon / Sakura Grape"
+  },
+  {
+    "sku": "U60K-BDSL",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Black ice dragon fruit strawberry & Love 66",
+    "name": "UMIN 2in1 60K Puffs - Black ice dragon fruit strawberry & Love 66"
+  },
+  {
+    "sku": "U60K-BFC",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Blueberry ice & Fizzy cherry",
+    "name": "UMIN 2in1 60K Puffs - Blueberry ice & Fizzy cherry"
+  },
+  {
+    "sku": "U60K-BRL",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Blue razz lemonade & Lemon lime",
+    "name": "UMIN 2in1 60K Puffs - Blue razz lemonade & Lemon lime"
+  },
+  {
+    "sku": "U60K-GSK",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Grape ice & Strawberry kiwi",
+    "name": "UMIN 2in1 60K Puffs - Grape ice & Strawberry kiwi"
+  },
+  {
+    "sku": "U60K-LW",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Lemon lime & Watermelon ice",
+    "name": "UMIN 2in1 60K Puffs - Lemon lime & Watermelon ice"
+  },
+  {
+    "sku": "U60K-PSB",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Pineapple coconut & Strawberry banana",
+    "name": "UMIN 2in1 60K Puffs - Pineapple coconut & Strawberry banana"
+  },
+  {
+    "sku": "U60K-SBF",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Strawberry banana & Fizzy cherry",
+    "name": "UMIN 2in1 60K Puffs - Strawberry banana & Fizzy cherry"
+  },
+  {
+    "sku": "U60K-SCG",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Strawberry raspberry cherry ice & Grape ice",
+    "name": "UMIN 2in1 60K Puffs - Strawberry raspberry cherry ice & Grape ice"
+  },
+  {
+    "sku": "U60K-WMB",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Watermelon ice & Mixed berry",
+    "name": "UMIN 2in1 60K Puffs - Watermelon ice & Mixed berry"
+  },
+  {
+    "sku": "U60K-WSM",
+    "brand": "UMIN",
+    "series": "UMIN 2in1 60K Puffs",
+    "puff_count": 60000,
+    "flavor": "Watermelon ice & Strawberry mango",
+    "name": "UMIN 2in1 60K Puffs - Watermelon ice & Strawberry mango"
+  },
+  {
+    "sku": "U80K-ABDS",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Apple Peach & Blueberry Watermelon & Dragon Fruit Banana Cherry & Solo#1",
+    "name": "UMIN Quads 4in1 80K Puffs - Apple Peach & Blueberry Watermelon & Dragon Fruit Banana Cherry & Solo#1"
+  },
+  {
+    "sku": "U80K-CSGJ",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Cherry Cola & Strawberry Watermelon & Grapefruit Refresher & Juicy Peach Ice",
+    "name": "UMIN Quads 4in1 80K Puffs - Cherry Cola & Strawberry Watermelon & Grapefruit Refresher & Juicy Peach Ice"
+  },
+  {
+    "sku": "U80K-GLKP",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Grape Burst & Lychee Ice & Kiwi Passion Fruit Guava & Peach Berry",
+    "name": "UMIN Quads 4in1 80K Puffs - Grape Burst & Lychee Ice & Kiwi Passion Fruit Guava & Peach Berry"
+  },
+  {
+    "sku": "U80K-HSWC",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Happy Ranch & Sex On The Beach & Watermelon Coconut & Cherry Berry",
+    "name": "UMIN Quads 4in1 80K Puffs - Happy Ranch & Sex On The Beach & Watermelon Coconut & Cherry Berry"
+  },
+  {
+    "sku": "U80K-LWBL",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Lemon Lime & Watermelon Ice & Black Ice Dragon Fruit Strawberry & Love 66",
+    "name": "UMIN Quads 4in1 80K Puffs - Lemon Lime & Watermelon Ice & Black Ice Dragon Fruit Strawberry & Love 66"
+  },
+  {
+    "sku": "U80K-MBWB",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Mango Pineapple & Blue Razz Cherry & Watermelon Cherry & Blackberry Mint",
+    "name": "UMIN Quads 4in1 80K Puffs - Mango Pineapple & Blue Razz Cherry & Watermelon Cherry & Blackberry Mint"
+  },
+  {
+    "sku": "U80K-MSFP",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Mixed Berry & Strawberry Mango & Fresh Fruit Tea #1 & Peach Iced Tea",
+    "name": "UMIN Quads 4in1 80K Puffs - Mixed Berry & Strawberry Mango & Fresh Fruit Tea #1 & Peach Iced Tea"
+  },
+  {
+    "sku": "U80K-PKSP",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Pink Lemonade & Kiwi Passion Fruit Guava & Strawberry Banana & Peach Berry",
+    "name": "UMIN Quads 4in1 80K Puffs - Pink Lemonade & Kiwi Passion Fruit Guava & Strawberry Banana & Peach Berry"
+  },
+  {
+    "sku": "U80K-SBVS",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Strawberry Mango & Blue Razz Lemonade & Vanilla Ice Cream & Sour Triple Berry",
+    "name": "UMIN Quads 4in1 80K Puffs - Strawberry Mango & Blue Razz Lemonade & Vanilla Ice Cream & Sour Triple Berry"
+  },
+  {
+    "sku": "U80K-VLSG",
+    "brand": "UMIN",
+    "series": "UMIN Quads 4in1 80K Puffs",
+    "puff_count": 80000,
+    "flavor": "Vanilla Cola & Lemon Peach & Strawberry Raspberry Cherry Ice & Grape Ice",
+    "name": "UMIN Quads 4in1 80K Puffs - Vanilla Cola & Lemon Peach & Strawberry Raspberry Cherry Ice & Grape Ice"
+  },
+  {
+    "sku": "W50K-AG",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Aloe Grape",
+    "name": "WGA 50K Puffs - Aloe Grape"
+  },
+  {
+    "sku": "W50K-BM",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Blueberry Mint",
+    "name": "WGA 50K Puffs - Blueberry Mint"
+  },
+  {
+    "sku": "W50K-CB",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Crazzy Blueberry",
+    "name": "WGA 50K Puffs - Crazzy Blueberry"
+  },
+  {
+    "sku": "W50K-CI",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Cola Ice",
+    "name": "WGA 50K Puffs - Cola Ice"
+  },
+  {
+    "sku": "W50K-CK",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Cactus Kiwi",
+    "name": "WGA 50K Puffs - Cactus Kiwi"
+  },
+  {
+    "sku": "W50K-DFI",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Dragon Fruit Ice",
+    "name": "WGA 50K Puffs - Dragon Fruit Ice"
+  },
+  {
+    "sku": "W50K-FG",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Frozen Grape",
+    "name": "WGA 50K Puffs - Frozen Grape"
+  },
+  {
+    "sku": "W50K-FM",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Fresh Mint",
+    "name": "WGA 50K Puffs - Fresh Mint"
+  },
+  {
+    "sku": "W50K-GA",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Green Apple",
+    "name": "WGA 50K Puffs - Green Apple"
+  },
+  {
+    "sku": "W50K-GM",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Grape Mint",
+    "name": "WGA 50K Puffs - Grape Mint"
+  },
+  {
+    "sku": "W50K-GS",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Grape Slush",
+    "name": "WGA 50K Puffs - Grape Slush"
+  },
+  {
+    "sku": "W50K-KFPG",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Kiwi Passion Fruit Guava",
+    "name": "WGA 50K Puffs - Kiwi Passion Fruit Guava"
+  },
+  {
+    "sku": "W50K-LI",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Lush Ice",
+    "name": "WGA 50K Puffs - Lush Ice"
+  },
+  {
+    "sku": "W50K-LL",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Lemon Lime",
+    "name": "WGA 50K Puffs - Lemon Lime"
+  },
+  {
+    "sku": "W50K-LM",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Lemon Mint",
+    "name": "WGA 50K Puffs - Lemon Mint"
+  },
+  {
+    "sku": "W50K-PK",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Peach Kiss",
+    "name": "WGA 50K Puffs - Peach Kiss"
+  },
+  {
+    "sku": "W50K-PS",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Prime Strawberry",
+    "name": "WGA 50K Puffs - Prime Strawberry"
+  },
+  {
+    "sku": "W50K-RB",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Red Bull",
+    "name": "WGA 50K Puffs - Red Bull"
+  },
+  {
+    "sku": "W50K-WI",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Watermelon Ice",
+    "name": "WGA 50K Puffs - Watermelon Ice"
+  },
+  {
+    "sku": "W50K-YB",
+    "brand": "WGA",
+    "series": "WGA 50K Puffs",
+    "puff_count": 50000,
+    "flavor": "Yummy Bear",
+    "name": "WGA 50K Puffs - Yummy Bear"
+  }
+]

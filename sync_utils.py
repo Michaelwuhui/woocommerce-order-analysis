@@ -148,6 +148,16 @@ def _enqueue_fulfillment_plans(candidates, *, raise_on_error=False):
             )
             if not fulfillment_enabled or not (auto_plan_enabled or managed_isolation_enabled):
                 return
+            since_row = conn.execute(
+                "SELECT value FROM settings WHERE key='oms_auto_plan_since'"
+            ).fetchone()
+            auto_plan_since = str(since_row['value'] or '').strip()[:10] if since_row else ''
+            has_state_table = bool(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='oms_order_fulfillment_state'"
+            ).fetchone())
+            has_logs_table = bool(conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shipping_logs'"
+            ).fetchone())
             for item in candidates:
                 if item['status'] not in {'processing', 'offline', 'on-hold', 'partial-shipped', 'shipped'}:
                     continue
@@ -156,21 +166,47 @@ def _enqueue_fulfillment_plans(candidates, *, raise_on_error=False):
                 ).fetchone()
                 if not site or str(site['country'] or '').upper() not in {'PL', 'CZ', 'HU'}:
                     continue
+                existing_state = bool(
+                    has_state_table
+                    and conn.execute(
+                        "SELECT 1 FROM oms_order_fulfillment_state WHERE order_id=? LIMIT 1",
+                        (item['order_id'],),
+                    ).fetchone()
+                )
+                managed_hit = managed_isolation_enabled and order_contains_managed_product(
+                    conn, item['order_id']
+                )
                 # Keep the legacy manual-shipping workflow unchanged for
                 # ordinary products while the full auto-plan rollout remains
                 # off. Orders containing one of the reserved WMS families are
                 # still planned immediately so those lines cannot leak to the
                 # legacy Poland partner queue.
-                if not auto_plan_enabled and not order_contains_managed_product(
-                    conn, item['order_id']
-                ):
+                if not auto_plan_enabled and not managed_hit:
                     continue
-                # Do not retrofit already-shipped legacy orders into the new
-                # fulfillment domain merely because a historical line belongs
-                # to one of the four families. Their parcel history remains
-                # authoritative; isolation starts before shipment only.
-                if not auto_plan_enabled and item['status'] == 'shipped':
-                    continue
+                # Do not retrofit already-shipped legacy orders or pre-cutover
+                # historical orders into the new fulfillment domain when they
+                # have no existing OMS plan.
+                if not existing_state:
+                    if item['status'] == 'shipped':
+                        continue
+                    if has_logs_table and any(
+                        not bool(r['is_partial'])
+                        for r in conn.execute(
+                            "SELECT is_partial FROM shipping_logs WHERE order_id=?",
+                            (item['order_id'],),
+                        ).fetchall()
+                    ):
+                        continue
+                    if auto_plan_since and not managed_hit:
+                        order_day = str(item.get('date_created') or '')[:10]
+                        if not order_day:
+                            od = conn.execute(
+                                "SELECT date_created FROM orders WHERE id=?",
+                                (item['order_id'],),
+                            ).fetchone()
+                            order_day = str(od['date_created'] or '')[:10] if od else ''
+                        if order_day and order_day < auto_plan_since:
+                            continue
                 version = hashlib.sha256(
                     f"{item['order_id']}|{item.get('date_modified') or ''}|{item['status']}".encode('utf-8')
                 ).hexdigest()[:20]

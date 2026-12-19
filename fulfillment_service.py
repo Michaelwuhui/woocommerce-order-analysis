@@ -768,11 +768,30 @@ def _resolve_sku(conn: sqlite3.Connection, site_id: int, item: dict) -> int | No
     product_id = item.get("product_id")
     variation_id = item.get("variation_id") or 0
     wc_sku = (item.get("sku") or "").strip()
+    canonical = None
+    if wc_sku:
+        canonical = conn.execute(
+            """SELECT id AS sku_id FROM inv_skus
+               WHERE is_active=1 AND sku_code NOT LIKE 'MANUAL-PL-%'
+                 AND (UPPER(sku_code)=UPPER(?) OR UPPER(barcode)=UPPER(?))
+               LIMIT 1""",
+            (wc_sku, wc_sku),
+        ).fetchone()
     row = conn.execute(
-        '''SELECT sku_id FROM inv_site_sku_map
-           WHERE site_id=? AND wc_product_id=? AND wc_variation_id=? AND is_active=1''',
+        '''SELECT m.sku_id, k.sku_code
+           FROM inv_site_sku_map m
+           LEFT JOIN inv_skus k ON k.id=m.sku_id
+           WHERE m.site_id=? AND m.wc_product_id=? AND m.wc_variation_id=? AND m.is_active=1''',
         (site_id, product_id, variation_id),
     ).fetchone()
+    if row and canonical and str(row["sku_code"] or "").startswith("MANUAL-PL-"):
+        conn.execute(
+            """UPDATE inv_site_sku_map
+                  SET sku_id=?, wc_sku=?, updated_at=CURRENT_TIMESTAMP
+                WHERE site_id=? AND wc_product_id=? AND wc_variation_id=?""",
+            (canonical["sku_id"], wc_sku, site_id, product_id, variation_id),
+        )
+        return canonical["sku_id"]
     if not row and variation_id:
         row = conn.execute(
             '''SELECT sku_id FROM inv_site_sku_map
@@ -781,10 +800,16 @@ def _resolve_sku(conn: sqlite3.Connection, site_id: int, item: dict) -> int | No
         ).fetchone()
     if not row and wc_sku:
         row = conn.execute(
-            '''SELECT sku_id FROM inv_site_sku_map
-               WHERE site_id=? AND UPPER(wc_sku)=UPPER(?) AND is_active=1 LIMIT 1''',
+            '''SELECT m.sku_id, k.sku_code
+               FROM inv_site_sku_map m
+               LEFT JOIN inv_skus k ON k.id=m.sku_id
+               WHERE m.site_id=? AND UPPER(m.wc_sku)=UPPER(?) AND m.is_active=1 LIMIT 1''',
             (site_id, wc_sku),
         ).fetchone()
+        if row and canonical and str(row["sku_code"] or "").startswith("MANUAL-PL-"):
+            return canonical["sku_id"]
+    if not row and canonical:
+        return canonical["sku_id"]
     if not row and wc_sku:
         row = conn.execute(
             "SELECT id AS sku_id FROM inv_skus WHERE is_active=1 AND (UPPER(sku_code)=UPPER(?) OR UPPER(barcode)=UPPER(?)) LIMIT 1",

@@ -74,29 +74,49 @@ CREATE TABLE IF NOT EXISTS phase1a.retired(
 );
 CREATE OR REPLACE FUNCTION phase1a.unresolved_oms(oid text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
- SELECT CASE WHEN NOT EXISTS (SELECT FROM phase1a.retired WHERE order_id=oid)
-             THEN EXISTS (SELECT FROM public.oms_fulfillments WHERE order_id=oid)
- ELSE NOT EXISTS (
-   SELECT FROM phase1a.retired a JOIN public.oms_order_fulfillment_state s USING(order_id)
-   WHERE a.order_id=oid AND s.aggregate_status='cancelled' AND s.completion_sync_status='not_ready'
-     AND s.revision=(a.before_image->>'revision')::bigint
-     AND jsonb_array_length(a.before_image->'tasks')>0
-     AND (SELECT count(*) FROM public.oms_fulfillments WHERE order_id=oid)
-         = jsonb_array_length(a.before_image->'tasks')
-     AND NOT EXISTS (
-       SELECT FROM jsonb_array_elements(a.before_image->'tasks') x
-       LEFT JOIN public.oms_fulfillments f ON f.id=x->>'id' AND f.order_id=oid
-       WHERE f.id IS NULL OR f.warehouse_id<>(x->>'wh')::bigint OR f.revision<>s.revision
-          OR f.status<>'cancelled' OR f.row_version<>(x->>'version')::bigint+1 OR f.cancelled_at IS NULL
-          OR f.shipped_at IS NOT NULL OR coalesce(f.external_pick_code,'')<>''
-          OR EXISTS(SELECT FROM public.oms_shipments sh WHERE sh.fulfillment_id=f.id)
-          OR EXISTS(SELECT FROM public.oms_shipment_fulfillments sf WHERE sf.fulfillment_id=f.id)
-          OR EXISTS(SELECT FROM public.oms_fulfillment_items i WHERE i.fulfillment_id=f.id
-                    AND (i.fulfilled_qty<>0 OR i.cancelled_qty<>i.allocated_qty))
-          OR EXISTS(SELECT FROM public.oms_fulfillment_financials fin WHERE fin.fulfillment_id=f.id
-                    AND (fin.reconciliation_status<>'unbilled' OR fin.statement_month IS NOT NULL))
-     )
- ) END
+ SELECT CASE
+   WHEN NOT EXISTS (SELECT FROM public.oms_fulfillments WHERE order_id=oid) THEN false
+   WHEN EXISTS (SELECT FROM phase1a.retired WHERE order_id=oid) THEN NOT EXISTS (
+     SELECT FROM phase1a.retired a JOIN public.oms_order_fulfillment_state s USING(order_id)
+     WHERE a.order_id=oid AND s.aggregate_status='cancelled' AND s.completion_sync_status='not_ready'
+       AND s.revision=(a.before_image->>'revision')::bigint
+       AND jsonb_array_length(a.before_image->'tasks')>0
+       AND (SELECT count(*) FROM public.oms_fulfillments WHERE order_id=oid)
+           = jsonb_array_length(a.before_image->'tasks')
+       AND NOT EXISTS (
+         SELECT FROM jsonb_array_elements(a.before_image->'tasks') x
+         LEFT JOIN public.oms_fulfillments f ON f.id=x->>'id' AND f.order_id=oid
+         WHERE f.id IS NULL OR f.warehouse_id<>(x->>'wh')::bigint OR f.revision<>s.revision
+            OR f.status<>'cancelled' OR f.row_version<>(x->>'version')::bigint+1 OR f.cancelled_at IS NULL
+            OR f.shipped_at IS NOT NULL OR coalesce(f.external_pick_code,'')<>''
+            OR EXISTS(SELECT FROM public.oms_shipments sh WHERE sh.fulfillment_id=f.id)
+            OR EXISTS(SELECT FROM public.oms_shipment_fulfillments sf WHERE sf.fulfillment_id=f.id)
+            OR EXISTS(SELECT FROM public.oms_fulfillment_items i WHERE i.fulfillment_id=f.id
+                      AND (i.fulfilled_qty<>0 OR i.cancelled_qty<>i.allocated_qty))
+            OR EXISTS(SELECT FROM public.oms_fulfillment_financials fin WHERE fin.fulfillment_id=f.id
+                      AND (fin.reconciliation_status<>'unbilled' OR fin.statement_month IS NOT NULL))
+       )
+   )
+   ELSE EXISTS (
+     SELECT FROM public.oms_fulfillments f
+     LEFT JOIN phase1a.settings cfg ON cfg.tenant='907-2'
+     WHERE f.order_id=oid
+       AND (
+         cfg.warehouse_id IS NULL
+         OR f.warehouse_id <> cfg.warehouse_id
+         OR (
+           f.status NOT IN ('cancelled','superseded')
+           AND (
+             f.status NOT IN ('planned','ready_to_pick','ready_to_submit','stock_shortage','manual_hold','accepted','picking','packed','shipped')
+             OR EXISTS(SELECT FROM public.oms_shipments sh WHERE sh.fulfillment_id=f.id)
+             OR EXISTS(SELECT FROM public.oms_shipment_fulfillments sf WHERE sf.fulfillment_id=f.id)
+             OR EXISTS(SELECT FROM public.oms_fulfillment_financials fin WHERE fin.fulfillment_id=f.id
+                       AND (fin.reconciliation_status<>'unbilled' OR fin.statement_month IS NOT NULL))
+           )
+         )
+       )
+   )
+ END
 $$;
 REVOKE ALL ON FUNCTION phase1a.unresolved_oms(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION phase1a.unresolved_oms(text) TO phase1a_ingest;

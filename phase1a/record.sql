@@ -1,4 +1,4 @@
--- This procedure is the only write permission of the service role.
+-- This procedure is the only order-dispatch write permission of the service role.
 CREATE OR REPLACE FUNCTION phase1a.record(
  sid bigint, oid text, ref text, way text, at_utc timestamptz, state_code text, state_name text,
  raw_time text, confirmed text, pk bigint) RETURNS text
@@ -7,7 +7,7 @@ SET search_path=pg_catalog,pg_temp SET lock_timeout='1s'
 AS $$
 DECLARE
  cfg phase1a.settings%ROWTYPE; o public.orders%ROWTYPE; log public.shipping_logs%ROWTYPE;
- src text; n text; parsed timestamptz;
+ src text; n text; parsed timestamptz; now_txt text; ship_txt text;
 BEGIN
  SELECT * INTO STRICT cfg FROM phase1a.settings WHERE tenant='907-2' FOR SHARE;
  IF NOT cfg.enabled OR NOT cfg.app_verified OR NOT EXISTS(
@@ -49,9 +49,10 @@ BEGIN
    OR EXISTS(SELECT FROM public.rec_entries WHERE order_id=oid)
    OR EXISTS(SELECT FROM public.reconciliation_statement_orders WHERE order_id=oid)
    OR EXISTS(SELECT FROM phase1a.holds WHERE order_id=oid) THEN RETURN 'order_hold'; END IF;
+ ship_txt := to_char(at_utc AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS');
  IF EXISTS(SELECT FROM phase1a.receipts r JOIN public.shipping_logs l ON r.log_id=l.id
     WHERE r.order_id=oid AND r.reference=ref AND r.tracking=way AND r.log_image=to_jsonb(l)
-    AND l.shipped_at=to_char(at_utc AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
+    AND l.shipped_at=ship_txt
     AND o.warehouse_id=cfg.warehouse_id
     AND NOT EXISTS(SELECT FROM public.oms_shipments WHERE tracking_number=way)
     AND NOT EXISTS(SELECT FROM public.shipping_logs x WHERE x.tracking_number=way AND x.id<>l.id))
@@ -61,10 +62,46 @@ BEGIN
    OR EXISTS(SELECT FROM public.oms_shipments WHERE tracking_number=way)
  THEN RETURN 'conflict'; END IF;
  INSERT INTO public.shipping_logs(order_id,woo_order_id,source,tracking_number,carrier_slug,shipped_at,status)
- VALUES(oid,pk,src,way,'inpost',to_char(at_utc AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS'),'shipped') RETURNING * INTO log;
+ VALUES(oid,pk,src,way,'inpost',ship_txt,'shipped') RETURNING * INTO log;
  INSERT INTO phase1a.receipts(order_id,reference,tracking,log_id,old_warehouse,log_image,woo_id,source)
  VALUES(oid,ref,way,log.id,o.warehouse_id,to_jsonb(log),pk,src);
  UPDATE public.orders SET warehouse_id=cfg.warehouse_id WHERE id=oid;
+
+ -- Advance CZ02's own OMS fulfillment plan (if present) to shipped atomically.
+ now_txt := to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS');
+ UPDATE public.oms_fulfillment_items fi
+    SET fulfilled_qty = fi.allocated_qty,
+        updated_at = now_txt
+   FROM public.oms_fulfillments f
+  WHERE fi.fulfillment_id = f.id
+    AND f.order_id = oid
+    AND f.warehouse_id = cfg.warehouse_id
+    AND f.status NOT IN ('cancelled','superseded','shipped','delivered');
+
+ UPDATE public.oms_fulfillments f
+    SET status = 'shipped',
+        shipped_at = coalesce(f.shipped_at, ship_txt),
+        external_warehouse_code = 'CZ02',
+        external_invoice_code = coalesce(f.external_invoice_code, ref),
+        external_pick_code = way,
+        row_version = f.row_version + 1,
+        updated_at = now_txt
+  WHERE f.order_id = oid
+    AND f.warehouse_id = cfg.warehouse_id
+    AND f.status NOT IN ('cancelled','superseded','shipped','delivered');
+
+ UPDATE public.oms_order_fulfillment_state
+    SET aggregate_status = 'shipped',
+        has_shortage = false,
+        manual_review = 0,
+        manual_reason = NULL,
+        updated_at = now_txt
+  WHERE order_id = oid
+    AND aggregate_status <> 'cancelled'
+    AND NOT EXISTS (
+      SELECT FROM public.oms_fulfillments f
+      WHERE f.order_id = oid AND f.warehouse_id <> cfg.warehouse_id
+    );
  RETURN 'inserted';
 END $$;
 REVOKE ALL ON FUNCTION phase1a.record(bigint,text,text,text,timestamptz,text,text,text,text,bigint) FROM PUBLIC;

@@ -95,6 +95,24 @@ def warehouse_skus(conn, warehouse_id):
     result = []
     rules = product_identity.classification_rules(conn)
     source = conn.execute('SELECT inventory_authority FROM oms_warehouse_integrations WHERE warehouse_id=?', (warehouse_id,)).fetchone()
+    authority = source['inventory_authority'] if source else 'local'
+    ext_stock = {}
+    if authority == 'external_wms' and conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='oms_external_stock'"
+    ).fetchone():
+        ext_stock = {
+            int(r['sku_id']): r
+            for r in conn.execute(
+                '''SELECT sku_id,
+                          COALESCE(SUM(quantity),0) AS on_hand,
+                          COALESCE(SUM(lock_quantity),0) AS reserved,
+                          COALESCE(SUM(available_quantity),0) AS available
+                   FROM oms_external_stock
+                   WHERE warehouse_id=? AND sku_id IS NOT NULL
+                   GROUP BY sku_id''',
+                (warehouse_id,),
+            ).fetchall()
+        }
     for row in rows:
         item = dict(row)
         item["family"] = _managed_family(item.get("notes"), item.get("name"))
@@ -104,8 +122,14 @@ def warehouse_skus(conn, warehouse_id):
         item["flavor_key"] = _flavor_key(item.get("flavor"))
         item["sku_key"] = normalize_identifier(item.get("sku_code"))
         item["barcode_key"] = normalize_identifier(item.get("barcode"))
-        item["available"] = int(item.get("on_hand") or 0) - int(item.get("reserved") or 0)
-        item['inventory_authority'] = source['inventory_authority'] if source else 'local'
+        if authority == 'external_wms':
+            es = ext_stock.get(int(item['id']))
+            item['on_hand'] = int(es['on_hand']) if es else 0
+            item['reserved'] = int(es['reserved']) if es else 0
+            item['available'] = max(0, int(es['available']) if es else 0)
+        else:
+            item["available"] = int(item.get("on_hand") or 0) - int(item.get("reserved") or 0)
+        item['inventory_authority'] = authority
         item['product_identity'] = product_identity.profile(item['name'], item['sku_code'], [], rules, item)
         result.append(item)
     return result

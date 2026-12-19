@@ -1,4 +1,4 @@
 # Optional drop-in. Keep outside systemd until the acceptance record has been signed.
 [Service]
 ExecStart=
-ExecStart=/opt/woo-cz02-1a/venv/bin/python -B -E -s /opt/woo-cz02-1a/sync.py --mapping /etc/woo-cz02-1a/prefixes.csv --credentials %d --apply
+ExecStart=/opt/woo-cz02-1a/venv/bin/python -B -E -s /opt/woo-cz02-1a/sync.py --mapping /etc/woo-cz02-1a/prefixes.csv --credentials %d --sync-stock --apply

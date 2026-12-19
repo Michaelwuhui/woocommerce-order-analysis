@@ -21,11 +21,16 @@ def _enabled(conn):
     return bool(row and str(row['value']).lower() in ('1', 'true', 'yes', 'on'))
 
 
-def _local_warehouse(conn, warehouse_id):
-    return bool(conn.execute('''SELECT w.id FROM warehouses w
+def _warehouse_authority(conn, warehouse_id):
+    row = conn.execute('''SELECT wi.inventory_authority FROM warehouses w
         JOIN oms_warehouse_integrations wi ON wi.warehouse_id=w.id
         WHERE w.id=? AND w.is_active=1 AND wi.is_enabled=1
-          AND wi.inventory_authority='local' ''', (warehouse_id,)).fetchone())
+          AND wi.inventory_authority IN ('local','external_wms')''', (warehouse_id,)).fetchone()
+    return str(row['inventory_authority']) if row else None
+
+
+def _local_warehouse(conn, warehouse_id):
+    return _warehouse_authority(conn, warehouse_id) == 'local'
 
 
 def queue_restock_replan(conn, *, warehouse_id, sku_id, movement_id,
@@ -57,17 +62,26 @@ def queue_restock_replan(conn, *, warehouse_id, sku_id, movement_id,
 
 def eligible_restock_orders(conn, warehouse_id, order_id=None):
     """Only shortages with currently usable stock and unstarted fulfillment."""
-    if not _enabled(conn) or not _local_warehouse(conn, warehouse_id):
+    authority = _warehouse_authority(conn, warehouse_id) if _enabled(conn) else None
+    if not authority:
         return []
-    sql = '''SELECT DISTINCT o.id,o.date_created,site.country
+    if authority == 'external_wms':
+        if not _table_exists(conn, 'oms_external_stock'):
+            return []
+        stock_join = 'JOIN oms_external_stock st ON st.sku_id=oi.sku_id AND st.warehouse_id=?'
+        stock_cond = 'st.available_quantity>0'
+    else:
+        stock_join = 'JOIN inv_stock st ON st.sku_id=oi.sku_id AND st.warehouse_id=?'
+        stock_cond = 'st.on_hand>st.reserved'
+    sql = f'''SELECT DISTINCT o.id,o.date_created,site.country
         FROM orders o JOIN sites site ON site.url=o.source
         JOIN oms_order_fulfillment_state s ON s.order_id=o.id
         JOIN oms_order_items oi ON oi.order_id=o.id
-        JOIN inv_stock st ON st.sku_id=oi.sku_id AND st.warehouse_id=?
+        {stock_join}
         WHERE o.status IN ('processing','offline','partial-shipped')
           AND s.has_shortage=1 AND s.aggregate_status='stock_shortage'
           AND (s.manual_review=0 OR s.manual_reason=?)
-          AND oi.shortage_qty>0 AND st.on_hand>st.reserved
+          AND oi.shortage_qty>0 AND {stock_cond}
           AND NOT EXISTS (SELECT 1 FROM oms_fulfillments f
               WHERE f.order_id=o.id AND f.revision=s.revision
                 AND f.status NOT IN ('planned','ready_to_pick','ready_to_submit','stock_shortage'))

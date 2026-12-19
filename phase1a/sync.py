@@ -123,6 +123,7 @@ def main():
     p.add_argument('--manifest', type=Path, help='one exact customer reference per line')
     p.add_argument('--preview-unapproved', action='store_true')
     p.add_argument('--inventory-check', action='store_true')
+    p.add_argument('--sync-stock', action='store_true')
     p.add_argument('--apply', action='store_true')
     args = p.parse_args()
     if args.apply and args.preview_unapproved:
@@ -158,11 +159,13 @@ def main():
                     raise ValueError('configuration drift')
             refs, orders = scan(conn, keys, window, extra, installed)
         call = lambda path, refs: c.request(path, refs, salt)
-        if args.inventory_check:
+        stocks = None
+        if args.inventory_check or args.sync_stock:
             stocks = call(c.STOCK, [])
             if any(c.invalid(r) for r in stocks):
                 raise ValueError('inventory scope')
-            print(json.dumps({'inventory_rows':len(stocks)}))
+            if args.inventory_check:
+                print(json.dumps({'inventory_rows':len(stocks)}))
         invoices, tracks = collect(refs, call)
         with conn.transaction():
             conn.execute('set transaction isolation level repeatable read read only')
@@ -170,16 +173,31 @@ def main():
             _, orders = scan(conn, keys, window, refs, installed)
             decisions = plan(conn, keys, refs, orders, invoices, tracks, dt.datetime.now(dt.timezone.utc),
                              conf.get('source_zone'), conf.get('allow_status_name', True), window, installed)
+        stock_summary = None
         if args.apply:
             conn.execute('set default_transaction_read_only=off')
+            if args.sync_stock and stocks is not None:
+                with conn.transaction():
+                    stock_summary = conn.execute(
+                        'select phase1a.refresh_stock(%s::jsonb) as res',
+                        (json.dumps(stocks, ensure_ascii=False),),
+                    ).fetchone()['res']
+        elif args.sync_stock and stocks is not None:
+            stock_summary = {
+                'rows': len(stocks),
+                'available_units': sum(max(0, int(r.get('available_quantity') or 0)) for r in stocks),
+            }
         results = Counter()
         reasons = Counter()
         for d in decisions:
             reasons.update(d['reasons'])
             result = save(conn,d) if args.apply else (d['reasons'] or ['eligible'])[0]
             results[result] += 1
-        print(json.dumps(dict(mode='apply' if args.apply else 'preview', references=len(refs),
-                              invoices=len(invoices), tracks=len(tracks), outcomes=results, reasons=reasons)))
+        payload = dict(mode='apply' if args.apply else 'preview', references=len(refs),
+                       invoices=len(invoices), tracks=len(tracks), outcomes=results, reasons=reasons)
+        if stock_summary is not None:
+            payload['stock'] = stock_summary
+        print(json.dumps(payload))
         if args.apply and any(k not in {'inserted','unchanged','not_outbound','no_invoice','outside_day'} for k in results):
             return 2
     return 0

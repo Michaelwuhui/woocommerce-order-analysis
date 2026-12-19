@@ -107,6 +107,24 @@ def update_supplier(sid):
 
 # ─────────────────────────── 采购单 API ───────────────────────────
 
+def _has_external_wms_tables(conn) -> bool:
+    return (
+        _table_exists(conn, 'oms_external_stock')
+        and _table_exists(conn, 'oms_warehouse_integrations')
+    )
+
+
+def _is_external_wms_warehouse(conn, warehouse_id) -> bool:
+    if not _has_external_wms_tables(conn):
+        return False
+    row = conn.execute(
+        '''SELECT 1 FROM oms_warehouse_integrations
+           WHERE warehouse_id=? AND is_enabled=1 AND inventory_authority='external_wms' ''',
+        (warehouse_id,),
+    ).fetchone()
+    return bool(row)
+
+
 @inv_inv_bp.route('/api/inv/overview', methods=['GET'])
 @login_required
 @inv_view_required
@@ -114,15 +132,45 @@ def inventory_overview():
     """库存工作台概览:首页卡片和待办入口用。"""
     conn = get_conn()
     try:
-        sc, sp = warehouse_scope_clause('warehouse_id')
+        sc, sp = warehouse_scope_clause('inv_stock.warehouse_id')
+        ext_excl = ''
+        if _has_external_wms_tables(conn):
+            ext_excl = (
+                " AND NOT EXISTS (SELECT 1 FROM oms_warehouse_integrations wi "
+                "WHERE wi.warehouse_id=inv_stock.warehouse_id AND wi.is_enabled=1 "
+                "AND wi.inventory_authority='external_wms')"
+            )
         stock = conn.execute(f'''
-            SELECT COALESCE(SUM(on_hand),0) AS on_hand,
-                   COALESCE(SUM(reserved),0) AS reserved,
-                   COALESCE(SUM(on_hand - reserved),0) AS available,
+            SELECT COALESCE(SUM(inv_stock.on_hand),0) AS on_hand,
+                   COALESCE(SUM(inv_stock.reserved),0) AS reserved,
+                   COALESCE(SUM(inv_stock.on_hand - inv_stock.reserved),0) AS available,
                    COUNT(*) AS stock_rows,
-                   SUM(CASE WHEN on_hand > 0 AND on_hand <= reserved THEN 1 ELSE 0 END) AS tight_rows
-            FROM inv_stock WHERE 1=1{sc}
+                   SUM(CASE WHEN inv_stock.on_hand > 0 AND inv_stock.on_hand <= inv_stock.reserved THEN 1 ELSE 0 END) AS tight_rows
+            FROM inv_stock
+            JOIN warehouses w ON w.id=inv_stock.warehouse_id AND w.is_active=1
+            WHERE 1=1{ext_excl}{sc}
         ''', sp).fetchone()
+        ext_on_hand = ext_reserved = ext_available = ext_rows = ext_tight = 0
+        if _has_external_wms_tables(conn):
+            esc, esp = warehouse_scope_clause('es.warehouse_id')
+            ext = conn.execute(f'''
+                SELECT COALESCE(SUM(es.quantity),0) AS on_hand,
+                       COALESCE(SUM(es.lock_quantity),0) AS reserved,
+                       COALESCE(SUM(es.available_quantity),0) AS available,
+                       COUNT(*) AS stock_rows,
+                       SUM(CASE WHEN es.quantity > 0 AND es.available_quantity <= 0 THEN 1 ELSE 0 END) AS tight_rows
+                FROM oms_external_stock es
+                JOIN warehouses w ON w.id=es.warehouse_id AND w.is_active=1
+                JOIN oms_warehouse_integrations wi
+                  ON wi.warehouse_id=es.warehouse_id AND wi.is_enabled=1 AND wi.inventory_authority='external_wms'
+                WHERE 1=1{esc}
+            ''', esp).fetchone()
+            if ext:
+                ext_on_hand = int(ext['on_hand'] or 0)
+                ext_reserved = int(ext['reserved'] or 0)
+                ext_available = int(ext['available'] or 0)
+                ext_rows = int(ext['stock_rows'] or 0)
+                ext_tight = int(ext['tight_rows'] or 0)
         today = datetime.date.today().isoformat()
         today_start = today + ' 00:00:00'
         today_in = conn.execute(f'''
@@ -158,11 +206,11 @@ def inventory_overview():
             WHERE status='unread'{unread_scope}
         ''', unread_params).fetchone()['n']
         return jsonify({
-            'on_hand': stock['on_hand'] or 0,
-            'reserved': stock['reserved'] or 0,
-            'available': stock['available'] or 0,
-            'stock_rows': stock['stock_rows'] or 0,
-            'tight_rows': stock['tight_rows'] or 0,
+            'on_hand': int(stock['on_hand'] or 0) + ext_on_hand,
+            'reserved': int(stock['reserved'] or 0) + ext_reserved,
+            'available': int(stock['available'] or 0) + ext_available,
+            'stock_rows': int(stock['stock_rows'] or 0) + ext_rows,
+            'tight_rows': int(stock['tight_rows'] or 0) + ext_tight,
             'today_in': today_in or 0,
             'today_out': today_out or 0,
             'draft_pos': draft_pos or 0,
@@ -338,6 +386,8 @@ def receive_po(pid):
     uid, uname = current_operator()
     conn = get_conn()
     try:
+        if _is_external_wms_warehouse(conn, wid):
+            return jsonify({'error': '该仓库库存由外部海外仓 API 实时同步，不支持手工调整。'}), 409
         if _table_exists(conn, 'inv_documents'):
             return jsonify({'error': '请使用“补货收货”提交实收并由另一位负责人审核；旧采购单仅保留查阅。'}), 409
         po = conn.execute('SELECT * FROM inv_purchase_orders WHERE id=?', (pid,)).fetchone()
@@ -428,6 +478,8 @@ def adjust_stock():
     uid, uname = current_operator()
     conn = get_conn()
     try:
+        if _is_external_wms_warehouse(conn, wid):
+            return jsonify({'error': '该仓库库存由外部海外仓 API 实时同步，不支持手工调整。'}), 409
         if _table_exists(conn, 'inv_documents'):
             return jsonify({'error': '请使用“库存盘点”提交实盘数量并审核，不能直接覆盖库存。'}), 409
         cur = conn.execute('SELECT on_hand, reserved FROM inv_stock WHERE warehouse_id=? AND sku_id=?', (wid, sku_id)).fetchone()
@@ -457,6 +509,7 @@ def list_stock():
     q = (request.args.get('q') or '').strip()
     nonzero = request.args.get('nonzero')
     conn = get_conn()
+    has_ext = _has_external_wms_tables(conn)
     sql = '''SELECT st.warehouse_id, st.sku_id, st.on_hand, st.reserved,
                     (st.on_hand - st.reserved) AS available, st.updated_at,
                     w.name AS warehouse_name, w.code AS warehouse_code,
@@ -464,6 +517,12 @@ def list_stock():
              FROM inv_stock st
              JOIN warehouses w ON w.id=st.warehouse_id
              JOIN inv_skus k ON k.id=st.sku_id WHERE 1=1'''
+    if has_ext:
+        sql += (
+            " AND NOT EXISTS (SELECT 1 FROM oms_warehouse_integrations wi "
+            "WHERE wi.warehouse_id=st.warehouse_id AND wi.is_enabled=1 "
+            "AND wi.inventory_authority='external_wms')"
+        )
     params = []
     if wid:
         sql += ' AND st.warehouse_id=?'; params.append(wid)
@@ -474,9 +533,49 @@ def list_stock():
     # 角色仓库可见性(合伙人只看自己仓)
     sc, sp = warehouse_scope_clause('st.warehouse_id'); sql += sc; params += sp
     sql += ' ORDER BY w.name, k.sku_code'
-    rows = conn.execute(sql, params).fetchall()
+    merged = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    if has_ext:
+        ext_sql = '''SELECT sw.warehouse_id, sw.sku_id,
+                            COALESCE(es.quantity, 0) AS on_hand,
+                            COALESCE(es.lock_quantity, 0) AS reserved,
+                            COALESCE(es.available_quantity, 0) AS available,
+                            COALESCE(es.synced_at, sw.updated_at) AS updated_at,
+                            w.name AS warehouse_name, w.code AS warehouse_code,
+                            k.sku_code, k.name AS sku_name,
+                            COALESCE(k.unit, 'pcs') AS unit,
+                            COALESCE(k.reorder_point, 0) AS reorder_point
+                     FROM oms_sku_warehouses sw
+                     JOIN warehouses w ON w.id=sw.warehouse_id AND w.is_active=1
+                     JOIN oms_warehouse_integrations wi
+                       ON wi.warehouse_id=sw.warehouse_id AND wi.is_enabled=1
+                      AND wi.inventory_authority='external_wms'
+                     JOIN inv_skus k ON k.id=sw.sku_id AND k.is_active=1
+                     LEFT JOIN oms_external_stock es
+                       ON es.warehouse_id=sw.warehouse_id AND es.sku_id=sw.sku_id
+                     WHERE sw.is_enabled=1'''
+        ext_params = []
+        if wid:
+            ext_sql += ' AND sw.warehouse_id=?'; ext_params.append(wid)
+        if q:
+            ext_sql += ' AND (k.sku_code LIKE ? OR k.name LIKE ?)'
+            ext_params += [f'%{q}%', f'%{q}%']
+        if nonzero == '1':
+            ext_sql += ' AND (COALESCE(es.quantity,0) != 0 OR COALESCE(es.lock_quantity,0) != 0 OR COALESCE(es.available_quantity,0) != 0)'
+        esc, esp = warehouse_scope_clause('sw.warehouse_id'); ext_sql += esc; ext_params += esp
+        ext_sql += ' ORDER BY w.name, k.sku_code'
+        for r in conn.execute(ext_sql, ext_params).fetchall():
+            d = dict(r)
+            avail = int(d.get('available') or 0)
+            warn_threshold = max(10, int(d.get('reorder_point') or 0))
+            target = max(50, warn_threshold * 2)
+            d['is_out_of_stock'] = avail <= 0
+            d['is_low_stock'] = avail <= warn_threshold
+            d['target_stock'] = target
+            d['suggested_replenishment'] = max(0, target - avail) if d['is_low_stock'] else 0
+            merged.append(d)
+        merged.sort(key=lambda item: (str(item.get('warehouse_name') or ''), str(item.get('sku_code') or '')))
     conn.close()
-    return jsonify([dict(r) for r in rows])
+    return jsonify(merged)
 
 
 @inv_inv_bp.route('/api/inv/stock-level', methods=['GET'])
@@ -490,6 +589,19 @@ def stock_level():
         return jsonify({'error': 'warehouse_id 与 sku_id 必填'}), 400
     conn = get_conn()
     try:
+        if _is_external_wms_warehouse(conn, wid):
+            esc, esp = warehouse_scope_clause('es.warehouse_id')
+            ext_row = conn.execute('''SELECT es.quantity AS on_hand, es.lock_quantity AS reserved,
+                                             es.available_quantity AS available,
+                                             k.sku_code, k.name AS sku_name,
+                                             w.name AS warehouse_name
+                                      FROM oms_external_stock es
+                                      JOIN inv_skus k ON k.id=es.sku_id
+                                      JOIN warehouses w ON w.id=es.warehouse_id
+                                      WHERE es.warehouse_id=? AND es.sku_id=?''' + esc,
+                                   [wid, sku_id] + esp).fetchone()
+            if ext_row:
+                return jsonify(dict(ext_row))
         sc, sp = warehouse_scope_clause('st.warehouse_id')
         row = conn.execute('''SELECT st.on_hand, st.reserved,
                                      (st.on_hand - st.reserved) AS available,
