@@ -81,6 +81,8 @@ class DatabaseTests(unittest.TestCase):
         cls.db.close()
 
     def test_01_gates(self):
+        self.assertEqual(self.db.execute('select source_zone from phase1a.settings').fetchone()['source_zone'],
+                         'Asia/Shanghai')
         self.assertEqual(issue(args(101)),'not_approved')
         self.db.execute("update phase1a.settings set enabled=true,app_verified=true")
         self.assertEqual(issue(args(101,status='5')),'unverified')
@@ -102,7 +104,8 @@ class DatabaseTests(unittest.TestCase):
                 db.execute('set transaction read only')
                 self.assertTrue(db.execute(sync.SITES).fetchall())
                 refs,orders=sync.scan(db,keys,window,[])
-                before=sync.plan(db,keys,refs,orders,[INV],[TRACE],NOW,None,False,window,True)
+                raw=dict(INV,outboundTime='2026-12-18 08:30:00')
+                before=sync.plan(db,keys,refs,orders,[raw],[TRACE],NOW,None,False,window,True)
                 item=next(d for d in before if d['ref']==REF)
                 self.assertEqual(item['reasons'],[])
             self.assertEqual(sync.save(db,item),'inserted')

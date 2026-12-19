@@ -30,9 +30,21 @@ CREATE TABLE IF NOT EXISTS phase1a.settings(
  old_code text, old_name text, old_view text NOT NULL, installed_view text,
  enabled boolean NOT NULL DEFAULT false, app_verified boolean NOT NULL DEFAULT false,
  allow_status_name boolean NOT NULL DEFAULT false,
- source_zone text CHECK(source_zone IN ('Asia/Shanghai','Europe/Prague','Europe/Warsaw','UTC')),
+ source_zone text NOT NULL DEFAULT 'Asia/Shanghai',
  CHECK(NOT enabled OR app_verified)
 );
+DO $$
+BEGIN
+ IF EXISTS (SELECT FROM phase1a.settings WHERE source_zone IS NOT NULL AND source_zone<>'Asia/Shanghai')
+ THEN RAISE EXCEPTION 'unexpected provider clock configuration'; END IF;
+ IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='phase1a.settings'::regclass
+                AND conname='confirmed_provider_clock') THEN
+   ALTER TABLE phase1a.settings ADD CONSTRAINT confirmed_provider_clock CHECK(source_zone='Asia/Shanghai');
+ END IF;
+END $$;
+ALTER TABLE phase1a.settings ALTER COLUMN source_zone SET DEFAULT 'Asia/Shanghai';
+UPDATE phase1a.settings SET source_zone='Asia/Shanghai' WHERE source_zone IS NULL;
+ALTER TABLE phase1a.settings ALTER COLUMN source_zone SET NOT NULL;
 CREATE TABLE IF NOT EXISTS phase1a.prefixes(
  prefix text PRIMARY KEY CHECK(prefix ~ '^[a-z0-9]{1,40}$' AND prefix ~ '[a-z]'),
  site_id bigint NOT NULL REFERENCES public.sites(id), domain text NOT NULL

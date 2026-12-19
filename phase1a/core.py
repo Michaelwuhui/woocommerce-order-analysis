@@ -13,6 +13,7 @@ STATUS = '/api/open/v2/invoice/invoiceStatus'
 STOCK = '/api/open/v2/inventory/inventoryList'
 TRACKS = '/api/open/v2/logistics/tracks'
 BJ = dt.timezone(dt.timedelta(hours=8))
+SOURCE_ZONE = 'Asia/Shanghai'
 START = dt.date(2026, 12, 17)
 TENANT = '907-2'
 CODE = 'CZ02'
@@ -153,7 +154,7 @@ def decide(refs, keys, orders, invoices, tracks, *, now, tz=None, allow_name=Fal
         name = inv.get('statusName')
         status = str(inv.get('status', ''))
         raw = inv.get('outboundTime')
-        at = when(raw, tz)
+        at = when(raw, tz or SOURCE_ZONE)
         d = dict(ref=ref, site=sid, order=o, found=len(found), inv=inv, track=track, way=way, at=at)
         reasons = []
         if len(bills[ref]) != 1:

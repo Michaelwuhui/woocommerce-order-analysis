@@ -24,6 +24,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.run_case(),[])
         self.assertEqual(c.when(INV['outboundTime'],None).hour,0)
 
+    def test_provider_midnight_in_beijing(self):
+        raw='2026-12-18 00:01:02'
+        inv=dict(INV,outboundTime=raw)
+        result=c.decide({REF},{'example':7},[ITEM],[inv],[TRACE],now=NOW)[0]
+        self.assertEqual(result['at'],dt.datetime(2026,12,17,16,1,2,tzinfo=dt.timezone.utc))
+        self.assertEqual(result['at'].astimezone(c.BJ).date(),dt.date(2026,12,18))
+
     def test_preassigned(self):
         self.assertIn('not_outbound',self.run_case([dict(INV,status=5)]))
         self.assertIn('not_outbound',self.run_case([dict(INV,outboundTime='')]))
@@ -36,7 +43,8 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.run_case([dict(inv,statusName=None)],allow_name=True))
 
     def test_invalid_time(self):
-        for v in ('2026-12-18 08:30:00','bad','2027-01-01 00:00:00Z','2026-12-13 08:30:00Z'):
+        self.assertFalse(self.run_case([dict(INV,outboundTime='2026-12-18 08:30:00')]))
+        for v in ('bad','2027-01-01 00:00:00Z','2026-12-13 08:30:00Z'):
             self.assertTrue(self.run_case([dict(INV,outboundTime=v)]))
         self.assertIsNone(c.when('2026-10-25 02:30:00','Europe/Warsaw'))
 

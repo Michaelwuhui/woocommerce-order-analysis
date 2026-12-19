@@ -142,6 +142,8 @@ def main():
                 raise ValueError('no confirmed mappings')
             installed = conn.execute("select to_regnamespace('phase1a') is not null as ok").fetchone()['ok']
             conf = conn.execute("select * from phase1a.settings").fetchone() if installed else {}
+            if installed and conf.get('source_zone') != c.SOURCE_ZONE:
+                raise ValueError('unexpected provider timezone')
             if args.apply:
                 if not conf.get('enabled') or not conf.get('app_verified'):
                     raise ValueError('acceptance pending')

@@ -21,7 +21,7 @@ BEGIN
      THEN RETURN 'unverified'; END IF;
  IF raw_time ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$' THEN
     parsed := raw_time::timestamptz;
- ELSIF cfg.source_zone IS NOT NULL AND raw_time ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?$' THEN
+ ELSIF cfg.source_zone='Asia/Shanghai' AND raw_time ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?$' THEN
     parsed := raw_time::timestamp AT TIME ZONE cfg.source_zone;
  END IF;
  IF parsed IS DISTINCT FROM at_utc THEN RETURN 'time_unverified'; END IF;
