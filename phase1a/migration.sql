@@ -24,6 +24,7 @@ REVOKE ALL ON SCHEMA phase1a, phase1a_history FROM PUBLIC;
 GRANT phase1a_reader TO woo_analysis_app WITH INHERIT FALSE, SET TRUE;
 GRANT USAGE ON SCHEMA phase1a_history TO phase1a_reader;
 GRANT USAGE ON SCHEMA phase1a TO phase1a_ingest;
+GRANT USAGE ON SCHEMA public TO phase1a_ingest, phase1a_reader;
 
 CREATE TABLE IF NOT EXISTS phase1a.settings(
  tenant text PRIMARY KEY CHECK(tenant='907-2'), warehouse_id bigint UNIQUE NOT NULL REFERENCES public.warehouses(id),

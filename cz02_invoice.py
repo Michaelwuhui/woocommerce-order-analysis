@@ -128,7 +128,7 @@ def destination(order, parcel, points):
         province=province,
         detail=shipping_detail(address, city, province),
         zipCode=postcode,
-        addressExt1='',
+        addressExt1='' if locker else '.',
     )
     if locker:
         data['polandParcelLocker'] = locker

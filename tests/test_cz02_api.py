@@ -41,10 +41,10 @@ def test_two_services_prepaid_and_grouped_cod():
         and 'polandParcelLocker' not in home
         and home['channelCode'].endswith('55HU')
     )
-    assert home['tel'] == '48000000000' and home['addressExt1'] == ''
+    assert home['tel'] == '48000000000' and home['addressExt1'] == '.'
     assert payload(prepaid=True)['invoicePrice'] == '0.00'
     locker = payload('locker')
-    assert locker['packType'] == '0'
+    assert locker['packType'] == '0' and locker['addressExt1'] == ''
     assert locker['detail'] == 'Locker road 9' and locker['polandParcelLocker'] == 'LAB90K'
     assert locker['channelCode'].endswith('55ZTG') and 'Test 99' not in str(locker)
     split = payload('split')
