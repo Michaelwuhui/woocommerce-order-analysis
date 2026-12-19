@@ -12412,6 +12412,162 @@ def _is_reconciliation_admin():
 # have 2/28 entry @ 28 PLN and 3/15 entry @ 30 PLN. When valuing an order made
 # on 3/20, we need the 30 PLN row (latest effective_date <= order_date).
 
+# 2026-12-16 欧洲市场切换捷克 02 仓分界线（与 legacy_partner_visible_orders 口径一致）
+_CZECH_SWITCH_CUTOFF = '2026-12-16 12:00:00'
+_CZECH_SWITCH_SAME_DAY_START = '2026-12-16 00:00:00'
+_CZECH_SWITCH_ITEM_MARKERS = (
+    'UMIN', 'WGA 50', 'WGA-50', 'WGA50',
+    '"W50K-', '"U60K-', '"U80K-', '"U180K-',
+    'LEOPARD 40', 'TORNADO 9000', '"40K-', '"9K-',
+)
+
+
+def _is_pre_czech_switch_order(date_created, line_items_raw=None):
+    """判断欧洲订单是否属于切捷克 02 仓之前的历史波兰仓履约订单。"""
+    dt = str(date_created or '').replace('T', ' ').strip()
+    if not dt or dt >= _CZECH_SWITCH_CUTOFF:
+        return False
+    if dt >= _CZECH_SWITCH_SAME_DAY_START and line_items_raw:
+        raw_text = (
+            line_items_raw
+            if isinstance(line_items_raw, str)
+            else json.dumps(line_items_raw, ensure_ascii=False)
+        )
+        upper_text = raw_text.upper()
+        if any(marker in upper_text for marker in _CZECH_SWITCH_ITEM_MARKERS):
+            return False
+    return True
+
+
+def _dedup_int_list(items):
+    seen = set()
+    out = []
+    for x in items:
+        if x is None:
+            continue
+        xi = int(x)
+        if xi not in seen:
+            seen.add(xi)
+            out.append(xi)
+    return out
+
+
+def _load_warehouse_routing(conn):
+    """加载仓库清单与 inv_market_warehouses 跨国履约路由表（兼容无路由表的测试库）。"""
+    wh_rows = [
+        dict(r)
+        for r in conn.execute(
+            'SELECT id, name, country, default_currency, is_active FROM warehouses ORDER BY id'
+        ).fetchall()
+    ]
+    warehouses_by_id = {}
+    active_wh_ids = set()
+    native_all = {}
+    native_active = {}
+    for w in wh_rows:
+        wid = int(w['id'])
+        c = (w.get('country') or '').strip()
+        warehouses_by_id[wid] = w
+        if c:
+            native_all.setdefault(c, []).append(wid)
+        if bool(w.get('is_active')):
+            active_wh_ids.add(wid)
+            if c:
+                native_active.setdefault(c, []).append(wid)
+
+    routed_active = {}
+    routed_all = {}
+    try:
+        mw_rows = conn.execute(
+            'SELECT market_code, warehouse_id, priority, is_active '
+            'FROM inv_market_warehouses ORDER BY market_code, priority ASC, id ASC'
+        ).fetchall()
+        for mw in mw_rows:
+            mc = (mw['market_code'] or '').strip()
+            wid = int(mw['warehouse_id'])
+            if not mc or wid not in warehouses_by_id:
+                continue
+            routed_all.setdefault(mc, []).append(wid)
+            if bool(mw['is_active']) and wid in active_wh_ids:
+                routed_active.setdefault(mc, []).append(wid)
+    except Exception:
+        pass
+
+    all_countries = set(native_all.keys()) | set(routed_all.keys()) | set(routed_active.keys())
+    active_for_market = {}
+    all_for_market = {}
+    valid_for_market = {}
+    markets_for_warehouse = {}
+
+    for wid, w in warehouses_by_id.items():
+        c = (w.get('country') or '').strip()
+        if c:
+            markets_for_warehouse.setdefault(wid, set()).add(c)
+
+    for c in all_countries:
+        act = _dedup_int_list(routed_active.get(c, []) + native_active.get(c, []))
+        if not act:
+            act = _dedup_int_list(native_all.get(c, []))
+        active_for_market[c] = act
+        all_whs = _dedup_int_list(act + routed_all.get(c, []) + native_all.get(c, []))
+        all_for_market[c] = all_whs
+        valid_for_market[c] = set(all_whs)
+        for wid in act:
+            markets_for_warehouse.setdefault(wid, set()).add(c)
+
+    # 识别由已停用旧波兰仓切换到在用捷克仓的欧洲市场（如 PL / HU / CZ）
+    legacy_eu_wh_ids = [wid for wid in native_all.get('PL', []) if wid not in active_wh_ids]
+    active_cz_wh_ids = set(native_active.get('CZ', []))
+    czech_switch_markets = set()
+    if legacy_eu_wh_ids and active_cz_wh_ids:
+        for c, act in active_for_market.items():
+            if any(wid in active_cz_wh_ids for wid in act):
+                czech_switch_markets.add(c)
+
+    return {
+        'warehouses_by_id': warehouses_by_id,
+        'active_wh_ids': active_wh_ids,
+        'native_all': native_all,
+        'native_active': native_active,
+        'routed_active': routed_active,
+        'active_for_market': active_for_market,
+        'all_for_market': all_for_market,
+        'valid_for_market': valid_for_market,
+        'markets_for_warehouse': markets_for_warehouse,
+        'legacy_eu_wh_ids': legacy_eu_wh_ids,
+        'czech_switch_markets': czech_switch_markets,
+    }
+
+
+def _resolve_order_warehouses(routing, site_country, order_wh_id=None, date_created=None, line_items_raw=None):
+    """按订单市场、切仓时间与显式仓库归属解析成本匹配的候选仓库列表。
+    - 切捷克仓前的历史欧洲订单：优先匹配旧波兰仓历史成本，不误报未映射；
+    - 切捷克仓后的新欧洲订单：严格匹配当前启用路由仓（如捷克907-2仓），不回退到已停用旧仓，确保缺成本产品准确预警。
+    """
+    c = (site_country or 'PL').strip() or 'PL'
+    owh = int(order_wh_id) if order_wh_id else None
+    active_whs = routing['active_for_market'].get(c) or routing['native_all'].get(c, [])
+    valid_set = routing['valid_for_market'].get(c, set())
+
+    if c in routing['czech_switch_markets']:
+        if _is_pre_czech_switch_order(date_created, line_items_raw):
+            explicit = [owh] if (owh and (owh in valid_set or owh in routing['legacy_eu_wh_ids'])) else []
+            non_active_native = [wid for wid in routing['native_all'].get(c, []) if wid not in routing['active_wh_ids']]
+            return _dedup_int_list(explicit + non_active_native + routing['legacy_eu_wh_ids'] + active_whs)
+        else:
+            # 若管理员已显式将该订单手动指派到指定仓库（包括清尾货指派回旧波兰仓），严格尊重显式仓库归属
+            if owh and (owh in valid_set or owh in routing['legacy_eu_wh_ids']):
+                if owh in routing['active_wh_ids']:
+                    return _dedup_int_list([owh] + active_whs)
+                return [owh]
+            return list(active_whs)
+
+    all_whs = routing['all_for_market'].get(c, [])
+    if owh and owh in valid_set:
+        return _dedup_int_list([owh] + all_whs)
+    return list(all_whs)
+
+
 def _build_dated_cost_index(conn=None, only_warehouse_ids=None):
     """Load all product_costs rows into a structure that supports
     'cost at order date' lookups.
@@ -12680,20 +12836,16 @@ def _calc_partner_recon_detail(partner_id, year, month, site_filter=None, manage
             ORDER BY date_created DESC
         ''', site_urls + [currency, month_str]).fetchall()
 
-        # Build cost index (warehouses scoped to partner sites' countries — narrows the load)
+        # 加载仓库路由（含跨国履约仓与历史旧仓）并构建成本索引
+        wh_routing = _load_warehouse_routing(conn)
         partner_countries = {s['country'] for s in sites if s['country']}
         wh_scope = []
-        if partner_countries:
-            qmarks = ','.join(['?'] * len(partner_countries))
-            wh_scope = [r['id'] for r in conn.execute(
-                f'SELECT id FROM warehouses WHERE country IN ({qmarks})', list(partner_countries)
-            ).fetchall()]
+        for pc in partner_countries:
+            wh_scope.extend(wh_routing['all_for_market'].get(pc, []))
+            if pc in wh_routing['czech_switch_markets']:
+                wh_scope.extend(wh_routing['legacy_eu_wh_ids'])
+        wh_scope = _dedup_int_list(wh_scope)
         cost_idx = _build_dated_cost_index(conn=conn, only_warehouse_ids=wh_scope or None)
-
-        # Country -> default warehouse id list (for orders missing warehouse_id)
-        country_default_wh_ids = {}
-        for w in conn.execute('SELECT id, country FROM warehouses ORDER BY country, id').fetchall():
-            country_default_wh_ids.setdefault(w['country'], []).append(w['id'])
 
         # Brands + product_mappings cache for line-item resolution
         brands_rows = conn.execute('SELECT id, name, aliases FROM brands').fetchall()
@@ -12871,8 +13023,9 @@ def _calc_partner_recon_detail(partner_id, year, month, site_filter=None, manage
             # which already falls back to the country default warehouses.
             cost_entry = None
             if b_id:
-                country_wh = country_default_wh_ids.get(order_country, [])
-                effective_wh_ids = ([order_wh_id] if order_wh_id else []) + [w for w in country_wh if w != order_wh_id]
+                effective_wh_ids = _resolve_order_warehouses(
+                    wh_routing, order_country, order_wh_id, o['date_created'], o['line_items']
+                )
                 for ewh in effective_wh_ids:
                     cost_entry = _cost_at_date(cost_idx, b_id, s_id, p_cnt, flav, ewh, order_date)
                     if cost_entry:
@@ -13826,7 +13979,7 @@ def api_recon_orders():
 
         rows = conn.execute(f'''
             SELECT id, number, status, payment_method, currency, date_created,
-                   total, shipping_total, line_items, source, billing,
+                   total, shipping_total, line_items, source, billing, warehouse_id,
                    is_undelivered, shipping_loss_amount
             FROM orders WHERE {where_sql}
             ORDER BY date_created DESC, id DESC
@@ -13855,9 +14008,7 @@ def api_recon_orders():
         # Cost is in partner's native currency (we convert from cost_currency
         # via CNY when they differ).
         cost_idx = _build_dated_cost_index(conn=conn)
-        country_default_wh_ids = {}
-        for w in conn.execute('SELECT id, country FROM warehouses ORDER BY country, id').fetchall():
-            country_default_wh_ids.setdefault(w['country'], []).append(w['id'])
+        wh_routing = _load_warehouse_routing(conn)
         brands_rows = conn.execute('SELECT id, name, aliases FROM brands').fetchall()
         brands_cache = []
         for row in brands_rows:
@@ -13987,7 +14138,7 @@ def api_recon_orders():
                     od_y, od_m = int(od_y), int(od_m)
                 except Exception:
                     od_y, od_m = (year or 0), (month or 0)
-                effective_wh_ids = country_default_wh_ids.get(order_country, [])
+                effective_wh_ids = _resolve_order_warehouses(wh_routing, order_country, r['warehouse_id'], r['date_created'], r['line_items'])
                 for it in items:
                     qty = int(it.get('quantity', 0) or 0)
                     if qty <= 0:
@@ -14336,9 +14487,7 @@ def api_recon_unmapped_products():
 
         # Build cost index + brand/product-mappings caches
         cost_idx = _build_dated_cost_index(conn=conn)
-        country_default_wh_ids = {}
-        for w in conn.execute('SELECT id, country FROM warehouses ORDER BY country, id').fetchall():
-            country_default_wh_ids.setdefault(w['country'], []).append(w['id'])
+        wh_routing = _load_warehouse_routing(conn)
         brands_rows = conn.execute('SELECT id, name, aliases FROM brands').fetchall()
         brands_cache = []
         for row in brands_rows:
@@ -14369,7 +14518,7 @@ def api_recon_unmapped_products():
             order_country = site_country_map.get(o['source'], 'PL') or 'PL'
             order_manager = site_manager_map.get(o['source'], '')
             order_date = (o['date_created'] or '')[:10]
-            effective_wh_ids = country_default_wh_ids.get(order_country, [])
+            effective_wh_ids = _resolve_order_warehouses(wh_routing, order_country, o['warehouse_id'], o['date_created'], o['line_items'])
 
             for item in items:
                 qty = int(item.get('quantity', 0) or 0)
@@ -16653,8 +16802,9 @@ def get_brands():
 
 @app.route('/api/brands', methods=['POST'])
 @login_required
-@admin_required
 def add_brand():
+    if not (current_user.is_admin() or current_user.can_edit_costs()):
+        return jsonify({'error': '无品牌新增权限'}), 403
     """Add a new brand"""
     data = request.json
     name = data.get('name', '').strip()
@@ -16740,8 +16890,9 @@ def get_series():
 
 @app.route('/api/series', methods=['POST'])
 @login_required
-@admin_required
 def add_series():
+    if not (current_user.is_admin() or current_user.can_edit_costs()):
+        return jsonify({'error': '无系列新增权限'}), 403
     data = request.json
     name = (data.get('name') or '').strip()
     brand_id = data.get('brand_id')
@@ -16992,6 +17143,50 @@ def get_unknown_products():
     result = sorted(result, key=lambda x: x['quantity'], reverse=True)[:limit]
     
     return jsonify(result)
+
+
+@app.route('/api/products/mappings', methods=['GET'])
+@login_required
+@costs_view_required
+def list_product_mappings():
+    """列出已保存的产品名称映射记录，方便在成本管理页随时搜索、修改或删除。"""
+    q = (request.args.get('q') or '').strip().lower()
+    conn = get_db_connection()
+    try:
+        rows = conn.execute('''
+            SELECT pm.id, pm.raw_name, pm.source, pm.brand_id, b.name AS brand_name,
+                   pm.series_id, s.name AS series_name, pm.puff_count, pm.flavor, pm.is_manual
+            FROM product_mappings pm
+            LEFT JOIN brands b ON pm.brand_id = b.id
+            LEFT JOIN series s ON pm.series_id = s.id
+            ORDER BY pm.is_manual DESC, pm.id DESC
+        ''').fetchall()
+        out = []
+        for r in rows:
+            item = dict(r)
+            if q:
+                hay = f"{item.get('raw_name') or ''} {item.get('brand_name') or ''} {item.get('series_name') or ''} {item.get('puff_count') or ''} {item.get('flavor') or ''}".lower()
+                if q not in hay:
+                    continue
+            out.append(item)
+        return jsonify(out)
+    finally:
+        conn.close()
+
+
+@app.route('/api/products/mapping/<int:mapping_id>', methods=['DELETE'])
+@login_required
+def delete_product_mapping(mapping_id):
+    """删除单条手动产品名称映射，恢复系统自动解析。"""
+    if not (current_user.is_admin() or current_user.can_edit() or current_user.can_edit_costs()):
+        return jsonify({'success': False, 'error': '只读用户无法删除映射'}), 403
+    conn = get_db_connection()
+    try:
+        conn.execute('DELETE FROM product_mappings WHERE id = ?', (mapping_id,))
+        conn.commit()
+        return jsonify({'success': True})
+    finally:
+        conn.close()
 
 
 @app.route('/api/products/mapping', methods=['GET', 'POST'])
@@ -24295,14 +24490,10 @@ def _compute_sales_board_data(selected_month, restrict_manager=None):
     # picks the latest cost <= order_date so historical orders use historical
     # costs.
     cost_idx = None  # None when not in actual mode
-    country_default_wh_ids = {}
+    wh_routing = None
     if profit_mode == 'actual':
         cost_idx = _build_dated_cost_index(conn=conn)
-
-        # Country -> ordered list of warehouse_ids (smallest id first), used as a
-        # fallback when an order has no warehouse_id assigned (legacy NULL data).
-        for w in conn.execute('SELECT id, country FROM warehouses ORDER BY country, id'):
-            country_default_wh_ids.setdefault(w['country'], []).append(w['id'])
+        wh_routing = _load_warehouse_routing(conn)
 
         # Load product_mappings for item->brand resolution. Index by canonical
         # (entity-decoded) raw_name so HTML-entity vs decoded variants both hit.
@@ -24473,7 +24664,7 @@ def _compute_sales_board_data(selected_month, restrict_manager=None):
                         # Find cost entry matching this warehouse (priority fallback).
                         # If the order has no warehouse_id, fall back to country
                         # defaults rather than declaring the product unmapped.
-                        effective_wh_ids = [wh_id] if wh_id else country_default_wh_ids.get(order_country, [])
+                        effective_wh_ids = _resolve_order_warehouses(wh_routing, order_country, wh_id, order['date_created'], order['line_items']) if wh_routing else ([wh_id] if wh_id else [])
                         cost_entry = None
                         if b_id and effective_wh_ids:
                             for ewh in effective_wh_ids:
@@ -26010,22 +26201,21 @@ def delete_sales_board_export(export_id):
 @login_required
 @costs_view_required
 def product_costs_page():
-    """Product costs management page"""
+    """产品成本管理页面（支持跨国仓库路由映射）"""
     conn = get_db_connection()
-    countries = conn.execute('SELECT DISTINCT country FROM sites WHERE country IS NOT NULL AND country != "" ORDER BY country').fetchall()
-    countries = [r['country'] for r in countries]
-    warehouses = [dict(r) for r in conn.execute('SELECT * FROM warehouses WHERE is_active=1 ORDER BY country, name').fetchall()]
-    conn.close()
-    # Pass scope info. Two distinct scopes:
-    #   allowed_warehouse_ids → EDIT scope: which rows the user can edit/delete.
-    #   view_warehouse_ids     → VIEW scope: which rows/countries the user can see.
-    # A read-only viewer (can_view_costs, no partner binding) has edit scope []
-    # but view scope None (sees all costs). None = unrestricted.
+    try:
+        countries = conn.execute('SELECT DISTINCT country FROM sites WHERE country IS NOT NULL AND country != "" ORDER BY country').fetchall()
+        countries = [r['country'] for r in countries]
+        warehouses = [dict(r) for r in conn.execute('SELECT * FROM warehouses WHERE is_active=1 ORDER BY country, name').fetchall()]
+        wh_routing = _load_warehouse_routing(conn)
+    finally:
+        conn.close()
     allowed_wh = _user_allowed_warehouse_ids()
     view_wh = _user_allowed_warehouse_ids(for_view=True)
     return render_template('product_costs.html',
                            countries=countries,
                            warehouses=warehouses,
+                           market_warehouses=wh_routing['active_for_market'],
                            can_edit_costs=current_user.can_edit_costs(),
                            allowed_warehouse_ids=allowed_wh,
                            view_warehouse_ids=view_wh)
@@ -26299,24 +26489,40 @@ def delete_product_cost(cost_id):
 @login_required
 @costs_view_required
 def get_unmapped_products():
-    """Get products sold in a given month that have no cost mapping"""
+    """查询指定月份已出单但尚未配置对应履约仓成本的产品（支持全部国家与跨国仓发映射）。"""
     import datetime
     year_month = request.args.get('year_month')
-    country = request.args.get('country', 'PL')
+    country = (request.args.get('country') or '').strip()
     match_level = request.args.get('match_level', 'brand_puffs_series')
     if not year_month:
         year_month = datetime.date.today().strftime('%Y-%m')
 
+    view_wh = _user_allowed_warehouse_ids(for_view=True)
+    if view_wh is not None and len(view_wh) == 0:
+        return jsonify([])
+    view_wh_set = set(int(w) for w in view_wh) if view_wh is not None else None
+
     conn = get_db_connection()
     try:
-        country_sites = conn.execute('SELECT url FROM sites WHERE country = ?', (country,)).fetchall()
-        country_urls = [s['url'] for s in country_sites]
+        wh_routing = _load_warehouse_routing(conn)
+        site_rows = conn.execute(
+            "SELECT url, country FROM sites WHERE country IS NOT NULL AND country != ''"
+        ).fetchall()
+        site_country_map = {s['url']: (s['country'] or '').strip() for s in site_rows}
+
+        if not country:
+            target_countries = set(site_country_map.values())
+        else:
+            # 按站点所属国家严格筛选，保持与订单列表国家筛选口径 100% 一致（避免选 CZ 时混入 PL 站点订单）
+            target_countries = {country}
+
+        country_urls = [url for url, c in site_country_map.items() if c in target_countries]
         if not country_urls:
             return jsonify([])
 
         placeholders = ', '.join(['?' for _ in country_urls])
         orders = conn.execute(f'''
-            SELECT line_items, source FROM orders
+            SELECT line_items, source, date_created, warehouse_id, currency FROM orders
             WHERE source IN ({placeholders})
             AND strftime('%Y-%m', date_created) = ?
             AND {_revenue_status_cond()}
@@ -26330,32 +26536,28 @@ def get_unmapped_products():
             brand_names[row['id']] = brand_name
             try:
                 aliases = json.loads(row['aliases']) if row['aliases'] else []
-            except:
+            except Exception:
                 aliases = []
             brands_cache.append({
                 'id': row['id'], 'name': brand_name, 'aliases': aliases,
                 'patterns': [brand_name.upper()] + [a.upper() for a in aliases]
             })
 
-        series_rows = conn.execute('SELECT id, name FROM series').fetchall()
+        series_rows = conn.execute('SELECT id, brand_id, name FROM series').fetchall()
+        series_cache = [dict(r) for r in series_rows]
         series_names = {r['id']: r['name'] for r in series_rows}
 
-        country_wh_ids = [r['id'] for r in conn.execute('SELECT id FROM warehouses WHERE country=?', (country,)).fetchall()]
-        if country_wh_ids:
-            wh_placeholders = ', '.join(['?' for _ in country_wh_ids])
-            costs = conn.execute(f'''
-                SELECT brand_id, series_id, puff_count, flavor FROM product_costs WHERE warehouse_id IN ({wh_placeholders})
-            ''', country_wh_ids).fetchall()
-        else:
-            costs = conn.execute('SELECT brand_id, series_id, puff_count, flavor FROM product_costs WHERE country=?', (country,)).fetchall()
-
-        cost_keys_full = set()
-        cost_keys_bps = set()
-        cost_keys_bp = set()
-        for c in costs:
-            cost_keys_full.add((c['brand_id'], c['series_id'], c['puff_count'], c['flavor']))
-            cost_keys_bps.add((c['brand_id'], c['series_id'], c['puff_count']))
-            cost_keys_bp.add((c['brand_id'], c['puff_count']))
+        wh_cost_full = {}
+        wh_cost_bps = {}
+        wh_cost_bp = {}
+        all_cost_rows = conn.execute(
+            'SELECT brand_id, series_id, puff_count, flavor, warehouse_id FROM product_costs WHERE warehouse_id IS NOT NULL'
+        ).fetchall()
+        for c in all_cost_rows:
+            wid = int(c['warehouse_id'])
+            wh_cost_full.setdefault(wid, set()).add((c['brand_id'], c['series_id'], c['puff_count'], c['flavor']))
+            wh_cost_bps.setdefault(wid, set()).add((c['brand_id'], c['series_id'], c['puff_count']))
+            wh_cost_bp.setdefault(wid, set()).add((c['brand_id'], c['puff_count']))
 
         product_mappings = {}
         pm_rows = conn.execute('SELECT raw_name, source, brand_id, series_id, puff_count, flavor FROM product_mappings').fetchall()
@@ -26363,15 +26565,33 @@ def get_unmapped_products():
             product_mappings[(normalize_raw_name(pm['raw_name']), pm['source'])] = pm
 
         unmapped = {}
+        parsed_cache = {}
         for order in orders:
+            source = order['source']
+            site_country = site_country_map.get(source, 'PL') or 'PL'
+            effective_wh_ids = _resolve_order_warehouses(
+                wh_routing, site_country, order['warehouse_id'], order['date_created'], order['line_items']
+            )
+
+            if view_wh_set is not None and not (set(effective_wh_ids) & view_wh_set):
+                continue
+
+            active_candidates = wh_routing['active_for_market'].get(site_country) or effective_wh_ids
+            target_wh_id = active_candidates[0] if active_candidates else (effective_wh_ids[0] if effective_wh_ids else None)
+            if view_wh_set is not None and target_wh_id not in view_wh_set:
+                scoped = [w for w in effective_wh_ids if w in view_wh_set]
+                target_wh_id = scoped[0] if scoped else None
+            target_wh = wh_routing['warehouses_by_id'].get(target_wh_id, {})
+
             items = parse_json_field(order['line_items'])
             if not isinstance(items, list):
                 continue
             for item in items:
                 name = item.get('name', '') or ''
                 qty = item.get('quantity', 0) or 0
+                if qty <= 0:
+                    continue
                 item_total = float(item.get('total', 0) or 0)
-                source = order['source']
                 name_key = normalize_raw_name(name)
 
                 pm = product_mappings.get((name_key, source)) or product_mappings.get((name_key, '')) or product_mappings.get((name_key, None))
@@ -26381,34 +26601,49 @@ def get_unmapped_products():
                     puffs = pm['puff_count']
                     flav = pm['flavor']
                 else:
-                    parsed = parse_product_name(name, brands_cache)
-                    brand_id = None
-                    if parsed.get('brand'):
+                    if name not in parsed_cache:
+                        parsed_cache[name] = parse_product_name(name, brands_cache, series_cache)
+                    parsed = parsed_cache[name]
+                    brand_id = parsed.get('brand_id')
+                    if not brand_id and parsed.get('brand'):
                         for bc in brands_cache:
                             if bc['name'].upper() == parsed['brand'].upper():
                                 brand_id = bc['id']
                                 break
-                    series_id = None
+                    series_id = parsed.get('series_id')
                     puffs = parsed.get('puffs')
                     flav = parsed.get('flavor')
 
-                if match_level == 'brand_puffs':
-                    matched = brand_id and (brand_id, puffs) in cost_keys_bp
-                elif match_level == 'brand_puffs_series':
-                    matched = brand_id and (
-                        (brand_id, series_id, puffs) in cost_keys_bps or
-                        (brand_id, None, puffs) in cost_keys_bps
-                    )
-                else:
-                    matched = _match_cost_key(brand_id, series_id, puffs, flav, cost_keys_full)
+                matched = False
+                if brand_id and effective_wh_ids:
+                    for ewh in effective_wh_ids:
+                        if match_level == 'brand_puffs':
+                            bp_set = wh_cost_bp.get(ewh, set())
+                            if (brand_id, puffs) in bp_set or (brand_id, None) in bp_set:
+                                matched = True
+                                break
+                        elif match_level == 'brand_puffs_series':
+                            bps_set = wh_cost_bps.get(ewh, set())
+                            if (
+                                (brand_id, series_id, puffs) in bps_set
+                                or (brand_id, None, puffs) in bps_set
+                                or (brand_id, series_id, None) in bps_set
+                                or (brand_id, None, None) in bps_set
+                            ):
+                                matched = True
+                                break
+                        else:
+                            if _match_cost_key(brand_id, series_id, puffs, flav, wh_cost_full.get(ewh, set())):
+                                matched = True
+                                break
 
                 if not matched:
                     if match_level == 'brand_puffs':
-                        key = (brand_id, puffs)
+                        key = (target_wh_id, brand_id, puffs)
                     elif match_level == 'brand_puffs_series':
-                        key = (brand_id, series_id, puffs)
+                        key = (target_wh_id, brand_id, series_id, puffs)
                     else:
-                        key = name.upper().strip()
+                        key = (target_wh_id, name.upper().strip())
 
                     if key not in unmapped:
                         unmapped[key] = {
@@ -26419,6 +26654,10 @@ def get_unmapped_products():
                             'series_name': series_names.get(series_id),
                             'puff_count': puffs,
                             'flavor': flav,
+                            'warehouse_id': target_wh_id,
+                            'warehouse_name': target_wh.get('name') or site_country,
+                            'cost_currency': target_wh.get('default_currency') or order['currency'] or 'PLN',
+                            'countries': set(),
                             'total_qty': 0,
                             'total_revenue': 0,
                             'sources': set(),
@@ -26428,6 +26667,7 @@ def get_unmapped_products():
                     unmapped[key]['total_qty'] += qty
                     unmapped[key]['total_revenue'] += item_total
                     unmapped[key]['sources'].add(source)
+                    unmapped[key]['countries'].add(site_country)
                     unmapped[key]['product_count'] += 1
                     rn_key = name.upper().strip()
                     if rn_key not in unmapped[key]['raw_names']:
@@ -26438,6 +26678,7 @@ def get_unmapped_products():
         result = []
         for k, v in sorted(unmapped.items(), key=lambda x: -x[1]['total_revenue']):
             v['sources'] = list(v['sources'])
+            v['countries'] = sorted(v['countries'])
             v['raw_names'] = sorted(v['raw_names'].values(), key=lambda x: -x['qty'])
             result.append(v)
         return jsonify(result)
@@ -26666,25 +26907,14 @@ def get_sales_board_unmapped():
         site_country_map = {s['url']: s['country'] or 'PL' for s in site_rows}
         site_manager_map = {s['url']: s['manager'] or '' for s in site_rows}
 
-        # Country -> ordered list of warehouse_ids (smallest id first).
-        # Used as a fallback when an order has no warehouse_id assigned.
-        country_default_wh_ids = {}
-        for w in conn.execute('SELECT id, country FROM warehouses ORDER BY country, id'):
-            country_default_wh_ids.setdefault(w['country'], []).append(w['id'])
+        wh_routing = _load_warehouse_routing(conn)
 
-        # Per-country (brand_id, series_id, puff_count) → list of cost entries.
-        # Mirrors cost-management's "品牌+口数+系列" match level: a product is
-        # considered "mapped" if ANY cost row in the same country has matching
-        # brand+series+puffs (or brand+puffs with series=NULL as a generic row).
-        country_bps_costs = {}
-        cost_with_country = conn.execute('''
-            SELECT pc.brand_id, pc.series_id, pc.puff_count, pc.flavor, pc.cost_price, pc.cost_currency,
-                   pc.warehouse_id, w.country
-            FROM product_costs pc LEFT JOIN warehouses w ON pc.warehouse_id = w.id
-        ''').fetchall()
-        for cr in cost_with_country:
-            ckey = (cr['country'], cr['brand_id'], cr['series_id'], cr['puff_count'])
-            country_bps_costs.setdefault(ckey, []).append({
+        wh_bps_costs = {}
+        for cr in cost_rows:
+            if cr['warehouse_id'] is None:
+                continue
+            ckey = (int(cr['warehouse_id']), cr['brand_id'], cr['series_id'], cr['puff_count'])
+            wh_bps_costs.setdefault(ckey, []).append({
                 'price': cr['cost_price'], 'currency': cr['cost_currency'],
                 'warehouse_id': cr['warehouse_id'], 'flavor': cr['flavor'],
             })
@@ -26705,7 +26935,7 @@ def get_sales_board_unmapped():
             })
 
         orders = conn.execute(f'''
-            SELECT id, line_items, source, currency, total, shipping_total, warehouse_id
+            SELECT id, line_items, source, currency, total, shipping_total, warehouse_id, date_created
             FROM orders
             WHERE strftime('%Y-%m', date_created) = ?
             AND {_revenue_status_cond()}
@@ -26791,9 +27021,9 @@ def get_sales_board_unmapped():
                 # Defense in depth: if the order is missing warehouse_id we still
                 # want to attempt cost matching using the country's default warehouse.
                 # (Old data had a broken backfill that left ~38% of orders NULL.)
-                effective_wh_ids = [wh_id] if wh_id else []
-                if not effective_wh_ids:
-                    effective_wh_ids = country_default_wh_ids.get(country, [])
+                effective_wh_ids = _resolve_order_warehouses(
+                    wh_routing, country, wh_id, order['date_created'], order['line_items']
+                )
 
                 cost_entry = None
                 if b_id and effective_wh_ids:
@@ -26814,12 +27044,19 @@ def get_sales_board_unmapped():
                 # cost-mgmt's "品牌+口数+系列" view: a cost row with matching
                 # brand+series+puffs anywhere in this country (or generic
                 # series=NULL) counts as mapped.
-                if not cost_entry and b_id:
-                    for try_skey in [(country, b_id, s_id, p_cnt),
-                                     (country, b_id, None, p_cnt)]:
-                        bps_candidates = country_bps_costs.get(try_skey, [])
-                        if bps_candidates:
-                            cost_entry = bps_candidates[0]
+                if not cost_entry and b_id and effective_wh_ids:
+                    for ewh in effective_wh_ids:
+                        for try_skey in [
+                            (ewh, b_id, s_id, p_cnt),
+                            (ewh, b_id, None, p_cnt),
+                            (ewh, b_id, s_id, None),
+                            (ewh, b_id, None, None),
+                        ]:
+                            bps_candidates = wh_bps_costs.get(try_skey, [])
+                            if bps_candidates:
+                                cost_entry = bps_candidates[0]
+                                break
+                        if cost_entry:
                             break
 
                 if not cost_entry:
@@ -26878,8 +27115,10 @@ def set_order_warehouse(order_id):
             # order under the wrong warehouse in shipping/inventory views.
             site = conn.execute('SELECT country FROM sites WHERE url=?', (order['source'],)).fetchone()
             site_country = site['country'] if site else None
-            if site_country and wh['country'] and wh['country'] != site_country:
-                return jsonify({'error': f'订单来自 {site_country} 站点，不能指派到 {wh["country"]} 仓库「{wh["name"]}」。请选择 {site_country} 的仓库。'}), 400
+            wh_routing = _load_warehouse_routing(conn)
+            allowed_for_market = wh_routing['valid_for_market'].get(site_country, set()) if site_country else set()
+            if site_country and wh['country'] and wh['country'] != site_country and int(warehouse_id) not in allowed_for_market:
+                return jsonify({'error': f'订单来自 {site_country} 站点，不能指派到未关联该市场的 {wh["country"]} 仓库「{wh["name"]}」。'}), 400
         conn.execute('UPDATE orders SET warehouse_id=? WHERE id=?', (warehouse_id, order_id))
         conn.commit()
         return jsonify({'success': True})

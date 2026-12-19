@@ -19,17 +19,29 @@ def parse_product_name(name, brands_cache, series_cache):
     # 1. Extract puff count
     # Handle optional "+" and Polish term "zaciągnięć"
     # Support spaced/dotted/comma'd thousands: "50 000", "50.000", "50,000"
-    puffs_end = None  # end index of the puffs marker in `name`, used by flavor fallback below
-    puff_match = re.search(r'\b(\d{1,3}(?:[\s.,]\d{3})+|\d+)\+?\s*(?:puffs?|zaciągnięć)', name, re.IGNORECASE)
+    puffs_end = None  # 口数标记在名称中的结束位置，供下方口味兜底提取使用
+    puff_match = re.search(r'\b(\d{1,3}(?:[\s.,]\d{3})+|\d+)\+?\s*(?:puffs?|zaciągnięć|buchów|sluků|szluków)\b', name, re.IGNORECASE)
     if puff_match:
         result['puffs'] = int(re.sub(r'[\s.,]', '', puff_match.group(1)))
         puffs_end = puff_match.end()
     else:
-        # Fallback: Look for "Number Disposable" pattern e.g. "9000 Disposable"
-        disposable_match = re.search(r'\b(\d{1,3}(?:[\s.,]\d{3})+|\d+)\s*Disposable', name, re.IGNORECASE)
-        if disposable_match and int(re.sub(r'[\s.,]', '', disposable_match.group(1))) >= 100:
-            result['puffs'] = int(re.sub(r'[\s.,]', '', disposable_match.group(1)))
-            puffs_end = disposable_match.end()
+        # 支持简写口数，如 "80K Puffs"、"180K Puffs"、"9K Puffs"
+        k_puff_match = re.search(r'\b(\d{1,3})\s*k\+?\s*(?:puffs?|zaciągnięć|buchów|sluků|szluków)\b', name, re.IGNORECASE)
+        if k_puff_match:
+            result['puffs'] = int(k_puff_match.group(1)) * 1000
+            puffs_end = k_puff_match.end()
+        else:
+            # 兜底 1: 匹配 "9000 Disposable" 等格式
+            disposable_match = re.search(r'\b(\d{1,3}(?:[\s.,]\d{3})+|\d+)\s*Disposable', name, re.IGNORECASE)
+            if disposable_match and int(re.sub(r'[\s.,]', '', disposable_match.group(1))) >= 100:
+                result['puffs'] = int(re.sub(r'[\s.,]', '', disposable_match.group(1)))
+                puffs_end = disposable_match.end()
+            else:
+                # 兜底 2: 匹配标题中独立口数简写（如 "WGA 50K – Trzy Tryby"），限定 >= 5K 避开 4K 屏幕参数
+                standalone_k_match = re.search(r'\b(\d{1,3})k\b', name, re.IGNORECASE)
+                if standalone_k_match and 5 <= int(standalone_k_match.group(1)) <= 300:
+                    result['puffs'] = int(standalone_k_match.group(1)) * 1000
+                    puffs_end = standalone_k_match.end()
 
     # 3. Match brand (earliest position first, then longest match)
     name_upper = name.upper()

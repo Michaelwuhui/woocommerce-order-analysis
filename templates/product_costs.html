@@ -15,8 +15,12 @@
                 <option value="{{ c }}">{{ c }}</option>
                 {% endfor %}
             </select>
-            <button class="btn btn-sm btn-outline-warning" onclick="showUnmapped()">
+            <button class="btn btn-sm btn-outline-info" onclick="showMappingsList()" title="查看、修改或删除已手动映射过的商品名称">
+                <i class="bi bi-link-45deg me-1"></i>已映射记录
+            </button>
+            <button class="btn btn-sm btn-outline-warning" id="unmappedTopBtn" onclick="showUnmapped()">
                 <i class="bi bi-exclamation-triangle me-1"></i>未映射产品
+                <span id="unmappedBtnBadge" class="badge bg-warning text-dark ms-1" style="display:none;">0</span>
             </button>
             {% if can_edit_costs %}
             <button class="btn btn-sm btn-primary" onclick="openAddModal()">
@@ -28,6 +32,17 @@
             </span>
             {% endif %}
         </div>
+    </div>
+
+    <!-- 未映射成本自动预警横幅 -->
+    <div id="unmappedAlertBanner" class="alert alert-warning d-none align-items-center justify-content-between py-2 px-3 mb-3" style="background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.4);color:#fde68a;">
+        <div>
+            <i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>
+            <span id="unmappedAlertText">发现未配置当前发货仓成本的已出单产品</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-warning text-dark fw-semibold ms-3 flex-shrink-0" onclick="showUnmapped()">
+            <i class="bi bi-hammer me-1"></i>立即查看并补齐
+        </button>
     </div>
 
     <!-- Summary Cards -->
@@ -46,12 +61,12 @@
             </div>
         </div>
         <div class="col">
-            <div class="card data-card">
+            <div class="card data-card" onclick="showUnmapped()" style="cursor:pointer;" title="点击查看未映射成本的产品明细">
                 <div class="card-body py-3">
                     <div class="d-flex justify-content-between align-items-center">
                         <div>
-                            <div class="text-white-50 small">未映射产品</div>
-                            <div class="text-warning fw-bold fs-5" id="unmappedCount">-</div>
+                            <div class="text-white-50 small">本月未映射产品 <i class="bi bi-box-arrow-up-right ms-1" style="font-size:11px;"></i></div>
+                            <div class="text-warning fw-bold fs-5" id="unmappedCount">加载中...</div>
                         </div>
                         <i class="bi bi-exclamation-triangle text-warning fs-3 opacity-50"></i>
                     </div>
@@ -114,15 +129,25 @@
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label">品牌 <span class="text-danger">*</span></label>
-                        <select id="costBrand" class="form-select form-select-sm bg-dark text-white border-secondary">
-                            <option value="">选择品牌</option>
-                        </select>
+                        <div class="input-group input-group-sm">
+                            <select id="costBrand" class="form-select form-select-sm bg-dark text-white border-secondary">
+                                <option value="">选择品牌</option>
+                            </select>
+                            {% if can_edit_costs %}
+                            <button class="btn btn-outline-info" type="button" onclick="promptAddBrand('cost')" title="新增品牌"><i class="bi bi-plus-lg"></i></button>
+                            {% endif %}
+                        </div>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label">系列</label>
-                        <select id="costSeries" class="form-select form-select-sm bg-dark text-white border-secondary">
-                            <option value="">不限</option>
-                        </select>
+                        <div class="input-group input-group-sm">
+                            <select id="costSeries" class="form-select form-select-sm bg-dark text-white border-secondary">
+                                <option value="">不限</option>
+                            </select>
+                            {% if can_edit_costs %}
+                            <button class="btn btn-outline-info" type="button" onclick="promptAddSeries('cost')" title="新增系列"><i class="bi bi-plus-lg"></i></button>
+                            {% endif %}
+                        </div>
                     </div>
                     <div class="col-md-6">
                         <label class="form-label">口数</label>
@@ -152,9 +177,13 @@
                         <label class="form-label">币种</label>
                         <select id="costCurrency" class="form-select form-select-sm bg-dark text-white border-secondary">
                             <option value="PLN">PLN</option>
-                            <option value="AED">AED</option>
+                            <option value="CZK">CZK</option>
+                            <option value="HUF">HUF</option>
+                            <option value="EUR">EUR</option>
                             <option value="AUD">AUD</option>
+                            <option value="AED">AED</option>
                             <option value="GBP">GBP</option>
+                            <option value="USD">USD</option>
                             <option value="CNY">CNY</option>
                         </select>
                     </div>
@@ -220,9 +249,13 @@
                         <label class="form-label small text-white-50 mb-1">币种</label>
                         <select id="histNewCurrency" class="form-select form-select-sm bg-dark text-white border-secondary">
                             <option value="PLN">PLN</option>
-                            <option value="AED">AED</option>
+                            <option value="CZK">CZK</option>
+                            <option value="HUF">HUF</option>
+                            <option value="EUR">EUR</option>
                             <option value="AUD">AUD</option>
+                            <option value="AED">AED</option>
                             <option value="GBP">GBP</option>
+                            <option value="USD">USD</option>
                             <option value="CNY">CNY</option>
                         </select>
                     </div>
@@ -280,6 +313,44 @@
                         </thead>
                         <tbody id="unmappedTableBody">
                             <tr><td colspan="6" class="text-center text-muted py-4">选择月份后加载...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- Saved Product Mappings List Modal -->
+<div class="modal fade" id="mappingsListModal" tabindex="-1">
+    <div class="modal-dialog modal-xl">
+        <div class="modal-content text-light" style="background-color: var(--bg-card);">
+            <div class="modal-header border-secondary">
+                <h5 class="modal-title"><i class="bi bi-link-45deg me-2 text-info"></i>已映射商品名称记录</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+                    <div class="input-group input-group-sm" style="max-width: 420px;">
+                        <span class="input-group-text bg-dark text-secondary border-secondary"><i class="bi bi-search"></i></span>
+                        <input type="text" id="mappingsSearchInput" class="form-control bg-dark text-white border-secondary" placeholder="搜索原商品名 / 品牌 / 口数 / 口味..." oninput="filterMappingsTable()">
+                    </div>
+                    <small class="text-white-50">提示：点击「修改」可重新调整品牌、系列、口数或口味；点击「删除」可撤销手动映射恢复自动识别。</small>
+                </div>
+                <div class="table-responsive" style="max-height: 62vh; overflow-y: auto;">
+                    <table class="table table-dark table-hover table-sm align-middle mb-0">
+                        <thead>
+                            <tr>
+                                <th>原商品名称（订单标题）</th>
+                                <th>品牌</th>
+                                <th>系列</th>
+                                <th>口数</th>
+                                <th>口味</th>
+                                <th class="text-end">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="mappingsListTableBody">
+                            <tr><td colspan="6" class="text-center text-muted py-4">加载中...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -347,9 +418,14 @@
                         <div class="row g-3">
                             <div class="col-md-3">
                                 <label class="form-label small" style="color:#cbd5e1;">品牌</label>
-                                <select class="form-select form-select-sm bg-black bg-opacity-25 text-white border-secondary" id="cmBrand" onchange="loadCmSeries()">
-                                    <option value="">-- 不修改 --</option>
-                                </select>
+                                <div class="input-group input-group-sm">
+                                    <select class="form-select form-select-sm bg-black bg-opacity-25 text-white border-secondary" id="cmBrand" onchange="loadCmSeries()">
+                                        <option value="">-- 不修改 --</option>
+                                    </select>
+                                    {% if can_edit_costs %}
+                                    <button class="btn btn-outline-info" type="button" onclick="promptAddBrand('cm')" title="新增品牌"><i class="bi bi-plus-lg"></i></button>
+                                    {% endif %}
+                                </div>
                             </div>
                             <div class="col-md-3">
                                 <label class="form-label small" style="color:#cbd5e1;">系列</label>
@@ -389,6 +465,7 @@ let brandsData = [];
 let seriesData = {};
 let productCombos = [];
 let warehousesData = {{ warehouses | tojson }};
+const MARKET_WAREHOUSES = {{ (market_warehouses or {}) | tojson }};
 let reconUnmappedPartnerId = null;
 const CAN_EDIT_COSTS = {{ 'true' if can_edit_costs else 'false' }};
 // EDIT scope: null = unrestricted; array = whitelist of warehouse_ids the user can edit/delete
@@ -396,6 +473,18 @@ const ALLOWED_WAREHOUSE_IDS = {{ allowed_warehouse_ids | tojson if allowed_wareh
 // VIEW scope: null = sees all costs; array = only these warehouses. A read-only
 // viewer (no partner binding) has VIEW null but EDIT [] — sees all, edits none.
 const VIEW_WAREHOUSE_IDS = {{ view_warehouse_ids | tojson if view_warehouse_ids is not none else 'null' }};
+
+function getWarehousesForCountry(country) {
+    if (!country) return warehousesData.slice();
+    const routedIds = (MARKET_WAREHOUSES[country] || []).map(id => parseInt(id));
+    const routed = routedIds
+        .map(id => warehousesData.find(w => parseInt(w.id) === id))
+        .filter(Boolean);
+    const native = warehousesData.filter(
+        w => w.country === country && !routedIds.includes(parseInt(w.id))
+    );
+    return routed.concat(native);
+}
 
 function canEditWarehouse(whId) {
     if (!CAN_EDIT_COSTS) return false;
@@ -422,6 +511,12 @@ document.addEventListener('DOMContentLoaded', function() {
                 .filter(function(w) { return VIEW_WAREHOUSE_IDS.includes(parseInt(w.id)); })
                 .map(function(w) { return w.country; })
         );
+        Object.keys(MARKET_WAREHOUSES || {}).forEach(function(mc) {
+            var whIds = MARKET_WAREHOUSES[mc] || [];
+            if (whIds.some(function(wid) { return VIEW_WAREHOUSE_IDS.includes(parseInt(wid)); })) {
+                allowedCountries.add(mc);
+            }
+        });
         var sel = document.getElementById('countryFilter');
         if (sel) {
             // Drop any country option not in scope, but always keep 全部国家 ("")
@@ -438,18 +533,24 @@ document.addEventListener('DOMContentLoaded', function() {
             if (sel.options[i].value === saved) { sel.value = saved; break; }
         }
     }
-    loadBrands();
-    loadCosts();
-    loadCostOptions();
     const now = new Date();
     document.getElementById('unmappedMonth').value = now.getFullYear() + '-' + String(now.getMonth()+1).padStart(2,'0');
     document.getElementById('costEffectiveDate').value = now.toISOString().split('T')[0];
+    loadBrands();
+    loadCosts();
+    loadCostOptions();
 
     document.getElementById('costPuffs').addEventListener('input', onFieldChange);
     document.getElementById('costFlavor').addEventListener('input', onFieldChange);
     document.getElementById('costBrand').addEventListener('change', function() {
         loadSeriesForBrand();
         onFieldChange();
+    });
+    document.getElementById('costWarehouse').addEventListener('change', function() {
+        var selOpt = this.options[this.selectedIndex];
+        if (selOpt && selOpt.dataset.currency && !document.getElementById('editCostId').value) {
+            document.getElementById('costCurrency').value = selOpt.dataset.currency;
+        }
     });
 
     // Deep-link entries used by the sales-board "未映射" modal:
@@ -649,15 +750,15 @@ async function loadCosts() {
         const res = await fetch('/api/product-costs');
         const data = await res.json();
         if (country === '') {
-            // 全部国家: every cost within the user's VIEW scope
             allCosts = data.filter(c => isWarehouseInScope(c.warehouse_id));
         } else {
-            const countryWhs = warehousesData.filter(w => w.country === country).map(w => w.id);
-            allCosts = data.filter(c => countryWhs.includes(c.warehouse_id) && isWarehouseInScope(c.warehouse_id));
+            const countryWhs = getWarehousesForCountry(country).map(w => parseInt(w.id));
+            allCosts = data.filter(c => countryWhs.includes(parseInt(c.warehouse_id)) && isWarehouseInScope(c.warehouse_id));
         }
         renderCosts();
         updateSummary();
     } catch(e) { console.error('加载成本失败', e); }
+    refreshUnmappedSummary();
 }
 
 function renderCosts() {
@@ -706,16 +807,19 @@ function updateSummary() {
 
 function refreshWarehouseSelect(country, selectedId) {
     var whSel = document.getElementById('costWarehouse');
-    var filtered = warehousesData.filter(w => w.country === country);
-    // For partner-scoped users, drop warehouses outside their allowed set
+    var filtered = getWarehousesForCountry(country);
+    if (selectedId && !filtered.some(w => parseInt(w.id) === parseInt(selectedId))) {
+        var extra = warehousesData.find(w => parseInt(w.id) === parseInt(selectedId));
+        if (extra) filtered = [extra].concat(filtered);
+    }
     if (ALLOWED_WAREHOUSE_IDS !== null) {
         filtered = filtered.filter(w => ALLOWED_WAREHOUSE_IDS.includes(parseInt(w.id)));
     }
     whSel.innerHTML = filtered.map(w =>
         '<option value="' + w.id + '" data-currency="' + w.default_currency + '">' + w.name + '</option>'
     ).join('');
-    if (selectedId) whSel.value = selectedId;
-    if (!whSel.value && filtered.length > 0) whSel.value = filtered[0].id;
+    if (selectedId) whSel.value = String(selectedId);
+    if (!whSel.value && filtered.length > 0) whSel.value = String(filtered[0].id);
     var selOpt = whSel.options[whSel.selectedIndex];
     if (selOpt) document.getElementById('costCurrency').value = selOpt.dataset.currency || 'PLN';
 }
@@ -942,8 +1046,57 @@ async function addCostVersion() {
     } catch(e) { alert('添加失败: ' + e.message); }
 }
 
+function updateUnmappedIndicators(countNum, countLabel) {
+    const countEl = document.getElementById('unmappedCount');
+    if (countEl) {
+        countEl.textContent = countLabel !== undefined ? countLabel : countNum;
+        countEl.className = countNum > 0 ? 'text-warning fw-bold fs-5' : 'text-success fw-bold fs-5';
+    }
+    const badgeEl = document.getElementById('unmappedBtnBadge');
+    if (badgeEl) {
+        if (countNum > 0) {
+            badgeEl.textContent = countNum;
+            badgeEl.style.display = '';
+        } else {
+            badgeEl.style.display = 'none';
+        }
+    }
+    const bannerEl = document.getElementById('unmappedAlertBanner');
+    const bannerText = document.getElementById('unmappedAlertText');
+    if (bannerEl && bannerText) {
+        if (countNum > 0) {
+            const country = document.getElementById('countryFilter').value;
+            const month = document.getElementById('unmappedMonth').value;
+            const scopeText = country ? `国家/市场「${country}」` : '全部国家';
+            bannerText.textContent = `${scopeText}在 ${month} 有 ${countNum} 款已出单产品待录入当前发货仓成本单价（同一品牌+口数只需录 1 条，所有口味自动生效）。`;
+            bannerEl.classList.remove('d-none');
+            bannerEl.classList.add('d-flex');
+        } else {
+            bannerEl.classList.remove('d-flex');
+            bannerEl.classList.add('d-none');
+        }
+    }
+}
+
+async function refreshUnmappedSummary() {
+    if (reconUnmappedPartnerId) return;
+    const monthEl = document.getElementById('unmappedMonth');
+    const month = monthEl && monthEl.value ? monthEl.value : new Date().toISOString().slice(0, 7);
+    const country = document.getElementById('countryFilter').value;
+    try {
+        const res = await fetch(`/api/product-costs/unmapped?year_month=${month}&country=${country}&match_level=brand_puffs_series`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data)) {
+            updateUnmappedIndicators(data.length, data.length);
+        }
+    } catch (e) {
+        console.error('自动检查未映射产品失败', e);
+    }
+}
+
 async function showUnmapped() {
-    new bootstrap.Modal(document.getElementById('unmappedModal')).show();
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('unmappedModal')).show();
     loadUnmapped();
 }
 
@@ -960,7 +1113,7 @@ async function loadUnmapped() {
     const hints = {
         'brand_puffs': '仅显示缺少「品牌+口数」级别成本的组合，已有更细粒度条目的不会出现',
         'brand_puffs_series': '显示缺少「品牌+口数+系列」级别成本的组合，仅有口味差异的不会出现',
-        'full': '显示所有未能匹配到成本的产品（最细粒度，含口味）'
+        'full': '按每个口味标题展开显示所有尚未配置成本价的明细（提示：无需按口味逐条录入，切回「品牌+口数+系列」按款录入单价后，所有口味会自动匹配）'
     };
     hint.textContent = hints[level] || '';
     tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4"><i class="bi bi-hourglass-split me-2"></i>加载中...</td></tr>';
@@ -1008,55 +1161,65 @@ async function loadUnmapped() {
             data = await res.json();
             countLabel = data.length;
         }
-        document.getElementById('unmappedCount').textContent = countLabel;
+        if (reconUnmappedPartnerId || level === 'brand_puffs_series') {
+            updateUnmappedIndicators(data.length, countLabel);
+        }
         if (data.length === 0) {
             tbody.innerHTML = `<tr><td colspan="6" class="text-center text-success py-4"><i class="bi bi-check-circle me-2"></i>该粒度下所有产品已映射成本</td></tr>`;
             return;
         }
+        const renderWhBadge = (p) => p.warehouse_name
+            ? `<span class="badge bg-secondary bg-opacity-50 text-light ms-1" title="需补录成本的履约仓">${p.warehouse_name}</span>`
+            : '';
         if (level === 'brand_puffs') {
             tbody.innerHTML = data.map((p, idx) => {
                 const needsMapping = !p.brand_id || !p.puff_count;
+                const whArg = p.warehouse_id || 'null';
+                const subCount = (p.raw_names || []).length;
                 const actionBtn = needsMapping
-                    ? `<button class="btn btn-sm btn-outline-warning" onclick="toggleSubProducts('bp_${idx}')"><i class="bi bi-arrow-right-circle me-1"></i>去映射 (${(p.raw_names||[]).length})</button>`
-                    : `<button class="btn btn-sm btn-outline-primary" onclick="quickAddFromUnmapped('', ${p.brand_id}, ${p.puff_count})"><i class="bi bi-plus"></i> 添加成本</button>`;
-                const subRows = needsMapping ? renderSubProducts(p.raw_names || [], 6, `bp_${idx}`) : '';
+                    ? `<button class="btn btn-sm btn-outline-warning" onclick="toggleSubProducts('bp_${idx}')"><i class="bi bi-arrow-right-circle me-1"></i>去映射 (${subCount})</button>`
+                    : `<button class="btn btn-sm btn-outline-secondary me-1" onclick="toggleSubProducts('bp_${idx}')" title="展开查看原商品名或修改映射">明细/改映射 (${subCount})</button><button class="btn btn-sm btn-outline-primary" onclick="quickAddFromUnmapped('', ${p.brand_id}, ${p.puff_count}, null, ${whArg})"><i class="bi bi-plus"></i> 添加成本</button>`;
+                const subRows = renderSubProducts(p.raw_names || [], 6, `bp_${idx}`);
                 return `<tr>
-                    <td>${p.brand_name ? '<span class="text-info">'+p.brand_name+'</span>' : '<span class="text-danger">未识别</span>'}</td>
+                    <td>${p.brand_name ? '<span class="text-info">'+p.brand_name+'</span>' : '<span class="text-danger">未识别</span>'}${renderWhBadge(p)}</td>
                     <td>${p.puff_count || '<span class="text-warning">缺失</span>'}</td>
                     <td class="text-end">${p.product_count}</td>
                     <td class="text-end">${p.total_qty}</td>
                     <td class="text-end">${p.total_revenue.toFixed(2)}</td>
-                    <td class="text-end">${actionBtn}</td>
+                    <td class="text-end text-nowrap">${actionBtn}</td>
                 </tr>${subRows}`;
             }).join('');
         } else if (level === 'brand_puffs_series') {
             tbody.innerHTML = data.map((p, idx) => {
                 const needsMapping = !p.brand_id || !p.puff_count;
+                const whArg = p.warehouse_id || 'null';
+                const subCount = (p.raw_names || []).length;
                 const actionBtn = needsMapping
-                    ? `<button class="btn btn-sm btn-outline-warning" onclick="toggleSubProducts('bps_${idx}')"><i class="bi bi-arrow-right-circle me-1"></i>去映射 (${(p.raw_names||[]).length})</button>`
-                    : `<button class="btn btn-sm btn-outline-primary" onclick="quickAddFromUnmapped('', ${p.brand_id}, ${p.puff_count}, ${p.series_id||'null'})"><i class="bi bi-plus"></i> 添加成本</button>`;
-                const subRows = needsMapping ? renderSubProducts(p.raw_names || [], 6, `bps_${idx}`) : '';
+                    ? `<button class="btn btn-sm btn-outline-warning" onclick="toggleSubProducts('bps_${idx}')"><i class="bi bi-arrow-right-circle me-1"></i>去映射 (${subCount})</button>`
+                    : `<button class="btn btn-sm btn-outline-secondary me-1" onclick="toggleSubProducts('bps_${idx}')" title="展开查看原商品名或修改映射">明细/改映射 (${subCount})</button><button class="btn btn-sm btn-outline-primary" onclick="quickAddFromUnmapped('', ${p.brand_id}, ${p.puff_count}, ${p.series_id||'null'}, ${whArg})"><i class="bi bi-plus"></i> 添加成本</button>`;
+                const subRows = renderSubProducts(p.raw_names || [], 6, `bps_${idx}`);
                 return `<tr>
-                    <td>${p.brand_name ? '<span class="text-info">'+p.brand_name+'</span>' : '<span class="text-danger">未识别</span>'}</td>
+                    <td>${p.brand_name ? '<span class="text-info">'+p.brand_name+'</span>' : '<span class="text-danger">未识别</span>'}${renderWhBadge(p)}</td>
                     <td>${p.series_name || '<span class="text-muted">-</span>'}</td>
                     <td>${p.puff_count || '<span class="text-warning">缺失</span>'}</td>
                     <td class="text-end">${p.total_qty}</td>
                     <td class="text-end">${p.total_revenue.toFixed(2)}</td>
-                    <td class="text-end">${actionBtn}</td>
+                    <td class="text-end text-nowrap">${actionBtn}</td>
                 </tr>${subRows}`;
             }).join('');
         } else {
             tbody.innerHTML = data.map(p => {
                 const needsMapping = !p.brand_id || !p.puff_count;
                 const escaped = p.raw_name.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+                const whArg = p.warehouse_id || 'null';
                 const actionBtn = needsMapping
                     ? `<button class="btn btn-sm btn-outline-warning" onclick="openCostMapping('${escaped}')"><i class="bi bi-pencil-square me-1"></i>去映射</button>`
-                    : `<button class="btn btn-sm btn-outline-primary" onclick="quickAddFromUnmapped('${escaped}', ${p.brand_id}, ${p.puff_count||'null'})"><i class="bi bi-plus"></i> 添加成本</button>`;
+                    : `<button class="btn btn-sm btn-outline-secondary me-1" onclick="openCostMapping('${escaped}')" title="修改品牌/口数/系列映射"><i class="bi bi-pencil-square"></i> 改映射</button><button class="btn btn-sm btn-outline-primary" onclick="quickAddFromUnmapped('${escaped}', ${p.brand_id}, ${p.puff_count||'null'}, ${p.series_id||'null'}, ${whArg})"><i class="bi bi-plus"></i> 添加成本</button>`;
                 return `<tr>
-                    <td>${p.raw_name}<br><small class="text-muted">${(p.sources||[]).map(s=>s.replace('https://www.','')).join(', ')}</small></td>
+                    <td>${p.raw_name}${renderWhBadge(p)}<br><small class="text-muted">${(p.sources||[]).map(s=>s.replace('https://www.','')).join(', ')}</small></td>
                     <td class="text-end">${p.total_qty}</td>
                     <td class="text-end">${p.total_revenue.toFixed(2)}</td>
-                    <td>${p.brand_id ? '<span class="text-info">ID:'+p.brand_id+'</span>' : '<span class="text-danger">未识别</span>'}</td>
+                    <td>${p.brand_name ? '<span class="text-info">'+p.brand_name+'</span>' : (p.brand_id ? '<span class="text-info">ID:'+p.brand_id+'</span>' : '<span class="text-danger">未识别</span>')}</td>
                     <td>${p.puff_count || '<span class="text-warning">缺失</span>'}</td>
                     <td class="text-end">${actionBtn}</td>
                 </tr>`;
@@ -1173,6 +1336,39 @@ async function openCostMapping(productName) {
     new bootstrap.Modal(document.getElementById('costMappingModal')).show();
 }
 
+async function promptAddBrand(prefix) {
+    const name = prompt('请输入新增品牌名称（如 WGA）：');
+    if (!name || !name.trim()) return;
+    try {
+        const res = await fetch('/api/brands', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({name: name.trim(), aliases: []})
+        });
+        const data = await res.json();
+        if (data.success && data.id) {
+            await loadBrands();
+            if (prefix === 'cm') {
+                const brandSel = document.getElementById('cmBrand');
+                brandSel.innerHTML = '<option value="">-- 不修改 --</option>';
+                brandsData.forEach(b => {
+                    brandSel.innerHTML += `<option value="${b.id}">${b.name}</option>`;
+                });
+                brandSel.value = data.id;
+                await loadCmSeries();
+            } else {
+                refreshBrandOptions();
+                document.getElementById('costBrand').value = data.id;
+                await loadSeriesForBrand();
+            }
+        } else {
+            alert('添加品牌失败: ' + (data.error || '未知错误'));
+        }
+    } catch (e) {
+        alert('请求失败: ' + e.message);
+    }
+}
+
 async function promptAddSeries(prefix) {
     const brandSel = document.getElementById(prefix === 'cm' ? 'cmBrand' : 'costBrand');
     const brandId = brandSel.value;
@@ -1232,7 +1428,9 @@ document.addEventListener('DOMContentLoaded', function() {
             if (result.success) {
                 bootstrap.Modal.getInstance(document.getElementById('costMappingModal')).hide();
                 alert('映射保存成功！');
-                loadUnmapped();
+                if (document.getElementById('unmappedModal').classList.contains('show')) loadUnmapped();
+                if (document.getElementById('mappingsListModal').classList.contains('show')) loadMappingsList();
+                refreshUnmappedSummary();
             } else {
                 alert('保存失败: ' + (result.error || '未知错误'));
             }
@@ -1242,14 +1440,82 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 
-function quickAddFromUnmapped(name, brandId, puffs, seriesId) {
-    bootstrap.Modal.getInstance(document.getElementById('unmappedModal')).hide();
+function quickAddFromUnmapped(name, brandId, puffs, seriesId, warehouseId) {
+    const modalInst = bootstrap.Modal.getInstance(document.getElementById('unmappedModal'));
+    if (modalInst) modalInst.hide();
     openAddModal();
+    if (warehouseId) {
+        var country = document.getElementById('countryFilter').value;
+        refreshWarehouseSelect(country, warehouseId);
+    }
     if (brandId) document.getElementById('costBrand').value = brandId;
     if (puffs) document.getElementById('costPuffs').value = puffs;
+    if (name) document.getElementById('costNotes').value = '来源：' + name;
     loadSeriesForBrand().then(() => {
         if (seriesId) document.getElementById('costSeries').value = seriesId;
     });
+}
+
+let allSavedMappings = [];
+
+async function showMappingsList() {
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('mappingsListModal')).show();
+    await loadMappingsList();
+}
+
+async function loadMappingsList() {
+    const tbody = document.getElementById('mappingsListTableBody');
+    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4"><i class="bi bi-hourglass-split me-2"></i>加载中...</td></tr>';
+    try {
+        const res = await fetch('/api/products/mappings');
+        allSavedMappings = await res.json();
+        filterMappingsTable();
+    } catch (e) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-danger py-4">加载失败</td></tr>';
+    }
+}
+
+function filterMappingsTable() {
+    const q = (document.getElementById('mappingsSearchInput').value || '').trim().toLowerCase();
+    const tbody = document.getElementById('mappingsListTableBody');
+    const rows = q
+        ? allSavedMappings.filter(m =>
+            `${m.raw_name || ''} ${m.brand_name || ''} ${m.series_name || ''} ${m.puff_count || ''} ${m.flavor || ''}`.toLowerCase().includes(q)
+        )
+        : allSavedMappings;
+    if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">暂无匹配的映射记录</td></tr>';
+        return;
+    }
+    tbody.innerHTML = rows.map(m => {
+        const escaped = (m.raw_name || '').replace(/\\/g, "\\\\").replace(/'/g, "\\'").replace(/"/g, '&quot;');
+        const btns = CAN_EDIT_COSTS
+            ? `<button class="btn btn-sm btn-outline-info me-1" onclick="openCostMapping('${escaped}')"><i class="bi bi-pencil-square me-1"></i>修改</button>
+               <button class="btn btn-sm btn-outline-danger" onclick="deleteSavedMapping(${m.id})"><i class="bi bi-trash"></i></button>`
+            : '<span class="text-muted small">只读</span>';
+        return `<tr>
+            <td style="max-width:420px;word-break:break-word;">${m.raw_name || '-'}</td>
+            <td><span class="text-info">${m.brand_name || '-'}</span></td>
+            <td>${m.series_name || '<span class="text-muted">-</span>'}</td>
+            <td>${m.puff_count || '<span class="text-warning">-</span>'}</td>
+            <td>${m.flavor || '<span class="text-muted">-</span>'}</td>
+            <td class="text-end text-nowrap">${btns}</td>
+        </tr>`;
+    }).join('');
+}
+
+async function deleteSavedMapping(id) {
+    if (!_ensureCanEdit()) return;
+    if (!confirm('确定删除这条手动名称映射（恢复系统自动解析）？')) return;
+    try {
+        const res = await fetch(`/api/products/mapping/${id}`, {method: 'DELETE'});
+        const data = await res.json();
+        if (!res.ok || data.error) { alert(data.error || '删除失败'); return; }
+        await loadMappingsList();
+        refreshUnmappedSummary();
+    } catch (e) {
+        alert('删除失败: ' + e.message);
+    }
 }
 
 async function quickAddWarehouse() {
