@@ -15,7 +15,9 @@ BEGIN
    OR EXISTS(SELECT FROM public.oms_warehouse_user_permissions WHERE warehouse_id=cfg.warehouse_id
              AND user_id IN(10,11,18)) THEN RETURN 'not_approved'; END IF;
  IF (state_code IS DISTINCT FROM '60' AND NOT (cfg.allow_status_name AND state_code IS NOT DISTINCT FROM ''
-     AND state_name IS NOT DISTINCT FROM '已发货')) OR coalesce(state_name,'已发货')<>'已发货'
+     AND state_name IS NOT DISTINCT FROM '已发货' AND cfg.source_zone='Asia/Shanghai'
+     AND raw_time ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$'))
+     OR coalesce(state_name,'已发货')<>'已发货'
      OR way IS NULL OR way !~ '^[0-9]{24}$' OR way IS DISTINCT FROM confirmed OR raw_time IS NULL
      OR at_utc IS NULL OR at_utc > clock_timestamp() OR at_utc < '2026-12-17 00:00:00+08'::timestamptz
      THEN RETURN 'unverified'; END IF;
@@ -39,16 +41,21 @@ BEGIN
  IF NOT FOUND OR o.status IS NULL OR o.status NOT IN ('on-hold','processing','shipped','completed')
    OR (o.warehouse_id IS NOT NULL AND o.warehouse_id<>cfg.warehouse_id)
    OR (SELECT count(*) FROM public.orders WHERE source=src AND (woo_id::text=n OR number=n))<>1
-   OR EXISTS(SELECT FROM public.oms_fulfillments WHERE order_id=oid)
+   OR phase1a.unresolved_oms(oid)
    OR EXISTS(SELECT FROM public.external_operations WHERE order_id=oid AND operation_type='ship_order'
       AND status IN ('pending','external_success','reconciliation_required'))
    OR EXISTS(SELECT FROM public.rec_orders WHERE order_id=oid)
+   OR EXISTS(SELECT FROM public.rec_sources WHERE order_id=oid)
+   OR EXISTS(SELECT FROM public.rec_entries WHERE order_id=oid)
    OR EXISTS(SELECT FROM public.reconciliation_statement_orders WHERE order_id=oid)
    OR EXISTS(SELECT FROM phase1a.holds WHERE order_id=oid) THEN RETURN 'order_hold'; END IF;
  IF EXISTS(SELECT FROM phase1a.receipts r JOIN public.shipping_logs l ON r.log_id=l.id
     WHERE r.order_id=oid AND r.reference=ref AND r.tracking=way AND r.log_image=to_jsonb(l)
     AND l.shipped_at=to_char(at_utc AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')
-    AND o.warehouse_id=cfg.warehouse_id) THEN RETURN 'unchanged'; END IF;
+    AND o.warehouse_id=cfg.warehouse_id
+    AND NOT EXISTS(SELECT FROM public.oms_shipments WHERE tracking_number=way)
+    AND NOT EXISTS(SELECT FROM public.shipping_logs x WHERE x.tracking_number=way AND x.id<>l.id))
+    THEN RETURN 'unchanged'; END IF;
  IF EXISTS(SELECT FROM phase1a.receipts WHERE reference=ref OR order_id=oid OR tracking=way)
    OR EXISTS(SELECT FROM public.shipping_logs WHERE order_id=oid OR tracking_number=way)
    OR EXISTS(SELECT FROM public.oms_shipments WHERE tracking_number=way)

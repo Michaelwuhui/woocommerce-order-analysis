@@ -164,13 +164,17 @@ def decide(refs, keys, orders, invoices, tracks, *, now, tz=None, allow_name=Fal
         elif (status and status != '60') or (name and name != OUT) or not raw:
             reasons.append('not_outbound')
         else:
-            if status != '60' and not (allow_name and status == '' and name == OUT):
+            if status != '60' and not (allow_name and 'status' not in inv and name == OUT
+                                       and isinstance(raw, str) and re.fullmatch(
+                                           '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}', raw)
+                                       and tz in (None, SOURCE_ZONE)):
                 reasons.append('no_numeric_60')
             if not at or at > now or at.astimezone(BJ).date() < START:
                 reasons.append('time_unverified')
             if not isinstance(way, str) or not WAYBILL.fullmatch(way):
                 reasons.append('invalid_waybill')
-            if not track or invalid(track) or track.get('expressNo') != way:
+            if (not track or invalid(track) or track.get('expressNo') != way
+                    or track.get('invoiceCode',ref) != ref or str(inv.get('isOut',1)) != '1'):
                 reasons.append('track_conflict')
         if len(found) != 1:
             reasons.append('ambiguous_order' if found else 'no_order')

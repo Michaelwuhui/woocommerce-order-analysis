@@ -25,6 +25,26 @@ def check(event, args):
 sys.addaudithook(check)
 import app
 import auto_confirm
+# Check the actual 17:06 cost functions against identical routing with both codes.
+with connect() as db:
+ with db.transaction():
+  db.execute("insert into warehouses(id,code,name,country,is_active) values(1,'old1','old1','PL',false),(10,'old10','old10','PL',false)")
+  db.execute("insert into inv_market_warehouses(market_code,warehouse_id) values('PL',11),('HU',11)")
+  assert db.execute('select code,name,country from warehouses where id=11').fetchone()==dict(code='CZ02',name='捷克907-2仓',country='CZ')
+  def cases(code):
+   db.execute('update warehouses set code=%s where id=11',(code,))
+   route=app._load_warehouse_routing(db)
+   return {(market,day,wh):app._resolve_order_warehouses(route,market,wh,day,'[]')
+           for market in ('PL','HU','CZ') for day in ('2026-12-16 11:59:59','2026-12-16 12:00:00')
+           for wh in (None,1,10,11)}
+  before=cases('CZ')
+  after=cases('CZ02')
+  assert before==after
+  for market in ('PL','HU','CZ'):
+   assert after[market,'2026-12-16 12:00:00',None]==[11]
+   assert after[market,'2026-12-16 11:59:59',None][0] in (1,10)
+   assert after[market,'2026-12-16 12:00:00',10]==[10]
+  print('cost routing identical',len(after))
 from unittest.mock import patch
 from unittest.mock import Mock
 import requests

@@ -86,63 +86,63 @@
 +            return jsonify({'error': '当前账号禁止更改业务数据'}), 403
          if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
              if not is_readonly_allowed_mutation_path(request.path):
-@@ -12594,5 +12604,5 @@
+@@ -12750,5 +12760,5 @@
                                THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) as shipping_loss,
              SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1 THEN 1 ELSE 0 END) as undelivered_orders
 -        FROM orders
 +        FROM {_phase1a_partner_table(partner_id)}
          WHERE source IN ({placeholders})
          AND currency = ?
-@@ -12674,5 +12684,5 @@
+@@ -12830,5 +12840,5 @@
                     is_undelivered, shipping_loss_amount,
                     billing
 -            FROM orders
 +            FROM {_phase1a_partner_table(partner_id)}
              WHERE source IN ({placeholders})
              AND currency = ?
-@@ -13336,5 +13346,5 @@
+@@ -13489,5 +13499,5 @@
          SELECT id, number, status, total, shipping_total, shipping_loss_amount,
                 is_undelivered, currency, date_created
 -        FROM orders
 +        FROM {_phase1a_partner_table(partner_id)}
          WHERE source IN ({placeholders})
            AND currency = ?
-@@ -13818,5 +13828,5 @@
+@@ -13971,5 +13981,5 @@
          where_sql = ' AND '.join(conditions)
 
 -        total = conn.execute(f'SELECT COUNT(*) FROM orders WHERE {where_sql}', params).fetchone()[0]
 +        total = conn.execute(f'SELECT COUNT(*) FROM {_phase1a_partner_table(partner_id)} WHERE {where_sql}', params).fetchone()[0]
 
          offset = (requested_page - 1) * requested_per_page
-@@ -13829,5 +13839,5 @@
-                    total, shipping_total, line_items, source, billing,
+@@ -13982,5 +13992,5 @@
+                    total, shipping_total, line_items, source, billing, warehouse_id,
                     is_undelivered, shipping_loss_amount
 -            FROM orders WHERE {where_sql}
 +            FROM {_phase1a_partner_table(partner_id)} WHERE {where_sql}
              ORDER BY date_created DESC, id DESC
              {limit_sql}
-@@ -14172,5 +14182,5 @@
+@@ -14323,5 +14333,5 @@
                  COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
                                    THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) as shipping_loss
 -            FROM orders
 +            FROM {_phase1a_partner_table(partner_id)}
              WHERE source IN ({placeholders}) AND currency = ? {date_cond}
              GROUP BY source
-@@ -14328,5 +14338,5 @@
+@@ -14479,5 +14489,5 @@
          orders = conn.execute(f'''
              SELECT id, line_items, source, currency, warehouse_id, date_created
 -            FROM orders
 +            FROM {_phase1a_partner_table(partner_id)}
              WHERE source IN ({placeholders})
              AND currency = ?
-@@ -14516,5 +14526,5 @@
+@@ -14665,5 +14675,5 @@
                  COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
                                    THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) AS loss
 -            FROM orders
 +            FROM {_phase1a_partner_table(partner_id)}
              WHERE source IN ({placeholders})
                AND currency = ?
-@@ -19472,4 +19482,9 @@
+@@ -19667,4 +19677,9 @@
          return jsonify({'success': False, 'error': '订单不存在'}), 404
 
 +    if sqlite3.is_postgres_backend() and not conn.execute(

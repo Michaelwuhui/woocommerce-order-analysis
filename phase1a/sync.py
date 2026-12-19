@@ -19,10 +19,12 @@ SEED = """select s.id site_id,o.woo_id,o.number from public.orders o join public
 MATCH = """select s.id site_id,o.woo_id,o.number,o.id,o.status,o.warehouse_id,
  (select id from public.warehouses where code='CZ02') cz_id,
  exists(select 1 from public.shipping_logs l where l.order_id=o.id) has_log,
- (exists(select 1 from public.oms_fulfillments f where f.order_id=o.id)
+ ({oms}
   or exists(select 1 from public.external_operations x where x.order_id=o.id and x.operation_type='ship_order'
             and x.status in ('pending','external_success','reconciliation_required'))
   or exists(select 1 from public.rec_orders r where r.order_id=o.id)
+  or exists(select 1 from public.rec_sources r where r.order_id=o.id)
+  or exists(select 1 from public.rec_entries r where r.order_id=o.id)
   or exists(select 1 from public.reconciliation_statement_orders r where r.order_id=o.id)) financial_hold
  from public.orders o join public.sites s on s.url=o.source where s.country='PL'
  and (o.woo_id::text=any(%s) or o.number=any(%s))"""
@@ -37,7 +39,7 @@ def period(day, since, now):
     return start, day or today
 
 
-def scan(conn, keys, window, extra):
+def scan(conn, keys, window, extra, installed=True):
     start, end = window
     # A day is the dispatch date. Include earlier purchases, then match across full history.
     lower = (start - dt.timedelta(days=3)).isoformat()
@@ -46,7 +48,11 @@ def scan(conn, keys, window, extra):
     nums = sorted({c.split_ref(keys, r)[1] for r in refs})
     if len(refs) > 6000:
         raise ValueError('split into daily windows')
-    orders = conn.execute(MATCH, (nums, nums)).fetchall()
+    sql = MATCH.format(oms=(
+        'phase1a.unresolved_oms(o.id) or exists(select from phase1a.holds where order_id=o.id)'
+        if installed else 'exists(select 1 from public.oms_fulfillments f where f.order_id=o.id)'
+    ))
+    orders = conn.execute(sql, (nums, nums)).fetchall()
     return refs, orders
 
 
@@ -84,7 +90,7 @@ def plan(conn, keys, refs, orders, invoices, tracks, now, tz, allow_name, window
         ours = claims.get(o.get('id'))
         hits = [l for l in logs if l['tracking_number'] == d['way']]
         if ours:
-            if (len(hits) != 1 or hits[0]['id'] != ours['log_id'] or hits[0]['carrier_slug'] != 'inpost'
+            if (d['way'] in oms_numbers or len(hits) != 1 or hits[0]['id'] != ours['log_id'] or hits[0]['carrier_slug'] != 'inpost'
                     or hits[0]['order_id'] != o['id'] or hits[0]['status'] != 'shipped'
                     or ours['reference'] != d['ref'] or o['warehouse_id'] != o['cz_id']
                     or not at or hits[0]['shipped_at'] != at.strftime('%Y-%m-%d %H:%M:%S')):
@@ -150,7 +156,7 @@ def main():
                 approved = {r['prefix']:r['site_id'] for r in conn.execute('select * from phase1a.prefixes')}
                 if keys != approved:
                     raise ValueError('configuration drift')
-            refs, orders = scan(conn, keys, window, extra)
+            refs, orders = scan(conn, keys, window, extra, installed)
         call = lambda path, refs: c.request(path, refs, salt)
         if args.inventory_check:
             stocks = call(c.STOCK, [])
@@ -160,8 +166,10 @@ def main():
         invoices, tracks = collect(refs, call)
         with conn.transaction():
             conn.execute('set transaction isolation level repeatable read read only')
+            # Refresh ownership, finance flags and any new conflicting keys after the network reads.
+            _, orders = scan(conn, keys, window, refs, installed)
             decisions = plan(conn, keys, refs, orders, invoices, tracks, dt.datetime.now(dt.timezone.utc),
-                             conf.get('source_zone'), conf.get('allow_status_name', False), window, installed)
+                             conf.get('source_zone'), conf.get('allow_status_name', True), window, installed)
         if args.apply:
             conn.execute('set default_transaction_read_only=off')
         results = Counter()

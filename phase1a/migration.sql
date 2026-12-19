@@ -1,4 +1,4 @@
--- Target PostgreSQL 17, 334d37a. Apply with psql -X -v ON_ERROR_STOP=1 -f migration.sql.
+-- PostgreSQL 17, 334d37a + 2026-12-19 HK working files (production.json).
 \set ON_ERROR_STOP on
 BEGIN;
 SET LOCAL lock_timeout='1500ms';
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS phase1a.settings(
  tenant text PRIMARY KEY CHECK(tenant='907-2'), warehouse_id bigint UNIQUE NOT NULL REFERENCES public.warehouses(id),
  old_code text, old_name text, old_view text NOT NULL, installed_view text,
  enabled boolean NOT NULL DEFAULT false, app_verified boolean NOT NULL DEFAULT false,
- allow_status_name boolean NOT NULL DEFAULT false,
+ allow_status_name boolean NOT NULL DEFAULT true,
  source_zone text NOT NULL DEFAULT 'Asia/Shanghai',
  CHECK(NOT enabled OR app_verified)
 );
@@ -45,6 +45,14 @@ END $$;
 ALTER TABLE phase1a.settings ALTER COLUMN source_zone SET DEFAULT 'Asia/Shanghai';
 UPDATE phase1a.settings SET source_zone='Asia/Shanghai' WHERE source_zone IS NULL;
 ALTER TABLE phase1a.settings ALTER COLUMN source_zone SET NOT NULL;
+ALTER TABLE phase1a.settings ALTER COLUMN allow_status_name SET DEFAULT true;
+DO $$
+BEGIN
+ IF EXISTS(SELECT FROM phase1a.settings WHERE enabled AND NOT allow_status_name) THEN
+   RAISE EXCEPTION 'stop and disable before changing the status rule';
+ END IF;
+ UPDATE phase1a.settings SET allow_status_name=true WHERE tenant='907-2' AND NOT allow_status_name;
+END $$;
 CREATE TABLE IF NOT EXISTS phase1a.prefixes(
  prefix text PRIMARY KEY CHECK(prefix ~ '^[a-z0-9]{1,40}$' AND prefix ~ '[a-z]'),
  site_id bigint NOT NULL REFERENCES public.sites(id), domain text NOT NULL
@@ -57,6 +65,40 @@ CREATE TABLE IF NOT EXISTS phase1a.receipts(
 );
 -- Explicit holds can only be entered by the migration owner after review.
 CREATE TABLE IF NOT EXISTS phase1a.holds(order_id text PRIMARY KEY REFERENCES public.orders(id));
+-- Only the migration owner can journal an exact repair. No grant to the timer.
+CREATE TABLE IF NOT EXISTS phase1a.retired(
+ order_id text PRIMARY KEY REFERENCES public.orders(id),
+ review text NOT NULL, before_image jsonb NOT NULL, releases jsonb NOT NULL,
+ operator_name text NOT NULL DEFAULT session_user, closed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION phase1a.unresolved_oms(oid text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN NOT EXISTS (SELECT FROM phase1a.retired WHERE order_id=oid)
+             THEN EXISTS (SELECT FROM public.oms_fulfillments WHERE order_id=oid)
+ ELSE NOT EXISTS (
+   SELECT FROM phase1a.retired a JOIN public.oms_order_fulfillment_state s USING(order_id)
+   WHERE a.order_id=oid AND s.aggregate_status='cancelled' AND s.completion_sync_status='not_ready'
+     AND s.revision=(a.before_image->>'revision')::bigint
+     AND jsonb_array_length(a.before_image->'tasks')>0
+     AND (SELECT count(*) FROM public.oms_fulfillments WHERE order_id=oid)
+         = jsonb_array_length(a.before_image->'tasks')
+     AND NOT EXISTS (
+       SELECT FROM jsonb_array_elements(a.before_image->'tasks') x
+       LEFT JOIN public.oms_fulfillments f ON f.id=x->>'id' AND f.order_id=oid
+       WHERE f.id IS NULL OR f.warehouse_id<>(x->>'wh')::bigint OR f.revision<>s.revision
+          OR f.status<>'cancelled' OR f.row_version<>(x->>'version')::bigint+1 OR f.cancelled_at IS NULL
+          OR f.shipped_at IS NOT NULL OR coalesce(f.external_pick_code,'')<>''
+          OR EXISTS(SELECT FROM public.oms_shipments sh WHERE sh.fulfillment_id=f.id)
+          OR EXISTS(SELECT FROM public.oms_shipment_fulfillments sf WHERE sf.fulfillment_id=f.id)
+          OR EXISTS(SELECT FROM public.oms_fulfillment_items i WHERE i.fulfillment_id=f.id
+                    AND (i.fulfilled_qty<>0 OR i.cancelled_qty<>i.allocated_qty))
+          OR EXISTS(SELECT FROM public.oms_fulfillment_financials fin WHERE fin.fulfillment_id=f.id
+                    AND (fin.reconciliation_status<>'unbilled' OR fin.statement_month IS NOT NULL))
+     )
+ ) END
+$$;
+REVOKE ALL ON FUNCTION phase1a.unresolved_oms(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION phase1a.unresolved_oms(text) TO phase1a_ingest;
 DO $$
 DECLARE
  w public.warehouses%ROWTYPE;
@@ -86,7 +128,8 @@ BEGIN
        RAISE EXCEPTION 'review warehouse identity and use';
     END IF;
     prev_code:=w.code; prev_name:=w.name;
-    UPDATE public.warehouses SET code='CZ02', name='捷克02仓' WHERE id=w.id;
+    -- Cross-market cost routing uses warehouse id, country, name and market links.
+    UPDATE public.warehouses SET code='CZ02' WHERE id=w.id;
  END IF;
  INSERT INTO phase1a.settings(tenant,warehouse_id,old_code,old_name,old_view)
     VALUES('907-2',w.id,prev_code,prev_name,v);
@@ -112,6 +155,9 @@ CREATE OR REPLACE VIEW phase1a_history.sites WITH (security_barrier=true) AS
  SELECT (jsonb_populate_record(NULL::public.sites,to_jsonb(s)-'consumer_key'-'consumer_secret')).*
  FROM public.sites s;
 CREATE OR REPLACE VIEW phase1a_history.warehouses AS SELECT * FROM public.warehouses WHERE code<>'CZ02';
+CREATE OR REPLACE VIEW phase1a_history.inv_market_warehouses AS
+ SELECT m.id,m.market_code,m.warehouse_id,m.priority,m.is_active
+ FROM public.inv_market_warehouses m JOIN phase1a_history.warehouses w ON w.id=m.warehouse_id;
 CREATE OR REPLACE VIEW phase1a_history.settings AS SELECT key,value FROM public.settings
  WHERE key IN ('big_order_qty_threshold','big_order_amount_threshold');
 DO $$
@@ -193,11 +239,12 @@ GRANT SELECT ON phase1a_history.phase1a_partner_orders TO phase1a_reader;
 
 GRANT SELECT (id,url,country,api_status) ON public.sites TO phase1a_ingest;
 GRANT SELECT (id,source,number,woo_id,warehouse_id,status,date_created) ON public.orders TO phase1a_ingest;
-GRANT SELECT (order_id) ON public.oms_fulfillments,public.rec_orders,public.reconciliation_statement_orders TO phase1a_ingest;
+GRANT SELECT (order_id) ON public.oms_fulfillments,public.rec_orders,public.rec_sources,
+ public.rec_entries,public.reconciliation_statement_orders TO phase1a_ingest;
 GRANT SELECT (id,code) ON public.warehouses TO phase1a_ingest;
 GRANT SELECT (id,order_id,tracking_number,carrier_slug,status,shipped_at) ON public.shipping_logs TO phase1a_ingest;
 GRANT SELECT (tracking_number) ON public.oms_shipments TO phase1a_ingest;
 GRANT SELECT (order_id,operation_type,status) ON public.external_operations TO phase1a_ingest;
-GRANT SELECT ON phase1a.settings,phase1a.prefixes,phase1a.receipts TO phase1a_ingest;
+GRANT SELECT ON phase1a.settings,phase1a.prefixes,phase1a.receipts,phase1a.holds TO phase1a_ingest;
 \ir record.sql
 COMMIT;

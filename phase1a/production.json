@@ -1,0 +1,25 @@
+{
+  "head": "334d37a2ea042c66c969073057c7a0f2fbcfd96a",
+  "before": {
+    "app.py": "71e1712b0dc925f3badaf42b96ab53a014e7269a942346a48d308a5ec9028403",
+    "product_recognition.py": "e4e375c2f4d7bc64d81a7931277ff93c5cc399ff3be702b3c3951576fbf7284c",
+    "templates/product_costs.html": "05a81e2ee1c927d9dc64772ceb38096d990b443b1268b85e039ade1bcbcc8871",
+    "auto_confirm.py": "d6ab9d8a999e46387bda85ec59659e46116601855909813b38998db013dcf398",
+    "fulfillment_woocommerce.py": "3c27a05b3fe468e7b02d1d273ca407103bef3f0b39bf140ba5fb37483aaf9a89",
+    "external_operations.py": "db00984a4f805d26b6831507ea73ed88d23ba492ee4d48743692d94d49783bf5",
+    "db_backend.py": "58bf201d6b81543d97dea5f7ab6e70170f35455aae7f0f011ea3f6d0f0b168b2",
+    "partner_statement_sources.py": "c48f3ed140e4b859078d80d96390c7f6c58f3a401449774c84523776715207ba",
+    "legacy_partner_scope.py": "915fce3140b1e4a0de4cfe53aedddd680cf73169c0bf057a4202bb13dc4610cc"
+  },
+  "after": {
+    "app.py": "ba3b987c265ec7812c2de2257688a711ae8c035fdbcd90b7db9b890bcd70a4be",
+    "product_recognition.py": "e4e375c2f4d7bc64d81a7931277ff93c5cc399ff3be702b3c3951576fbf7284c",
+    "templates/product_costs.html": "05a81e2ee1c927d9dc64772ceb38096d990b443b1268b85e039ade1bcbcc8871",
+    "auto_confirm.py": "c0e9d103b029465d862e666ff82cc4d4b30999e166608f1d9a1ca9a75e91e4df",
+    "fulfillment_woocommerce.py": "a51aabdeadffb0367b6308123ee3fa121d71983ca0a248d016fdbadcfd6c5444",
+    "external_operations.py": "b29c67b37c2039a96149e861d2aeff20a807f91c848a1b5252fd47b9cbaba985",
+    "db_backend.py": "c111020abdd113cf2c49b75bbd68bbaad9945110d3fa9c7f8ad416e224da84c7",
+    "partner_statement_sources.py": "38ab32352ffc9356630efccb4a4e4ec745829fbcbb38260268cedf4786f508c2",
+    "legacy_partner_scope.py": "cfcf67b4a487041f9829012ff9d8c9c3aecb8231e2d8c1d54024d64456c5f287"
+  }
+}

@@ -23,7 +23,10 @@ BEGIN
     WHERE o.warehouse_id IS DISTINCT FROM cfg.warehouse_id OR o.woo_id IS DISTINCT FROM r.woo_id
      OR o.source IS DISTINCT FROM r.source OR to_jsonb(l) IS DISTINCT FROM r.log_image
      OR EXISTS (SELECT FROM public.shipping_logs l2 WHERE l2.order_id=r.order_id AND l2.id<>r.log_id)
-     OR EXISTS (SELECT FROM public.oms_fulfillments f WHERE f.order_id=r.order_id)
+     OR phase1a.unresolved_oms(r.order_id)
+     OR EXISTS (SELECT FROM public.rec_entries e WHERE e.order_id=r.order_id)
+     OR EXISTS (SELECT FROM public.rec_sources e WHERE e.order_id=r.order_id)
+     OR EXISTS (SELECT FROM public.oms_shipments sh WHERE sh.tracking_number=r.tracking)
      OR EXISTS (SELECT FROM public.rec_orders a WHERE a.order_id=r.order_id)
      OR EXISTS (SELECT FROM public.reconciliation_statement_orders s WHERE s.order_id=r.order_id)
  ) THEN RAISE EXCEPTION 'subsequent edits or settlement detected, manual review required'; END IF;

@@ -37,8 +37,15 @@ class Tests(unittest.TestCase):
 
     def test_numeric_required(self):
         inv={k:v for k,v in INV.items() if k!='status'}
+        inv['outboundTime']='2026-12-18 08:30:00'
         self.assertIn('no_numeric_60', self.run_case([inv]))
         self.assertFalse(self.run_case([inv],allow_name=True))
+        for wrong in ('',None,5,'10',0):
+            self.assertTrue(self.run_case([dict(inv,status=wrong)],allow_name=True))
+        for stamp in ('','2026-12-18 09:30:00Z','2026-12-18T09:30:00','2026-12-1808:30:00'):
+            self.assertTrue(self.run_case([dict(inv,outboundTime=stamp)],allow_name=True))
+        self.assertTrue(self.run_case([dict(inv,isOut=0)],allow_name=True))
+        self.assertTrue(self.run_case([inv],tracks=[dict(TRACE,expressNo='9'*24)],allow_name=True))
         self.assertTrue(self.run_case([dict(inv,status=5)],allow_name=True))
         self.assertTrue(self.run_case([dict(inv,statusName=None)],allow_name=True))
 
