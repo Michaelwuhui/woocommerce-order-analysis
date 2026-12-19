@@ -4,6 +4,7 @@ from collections import Counter
 from datetime import time
 from decimal import Decimal
 import re
+import unicodedata
 
 from cz02_api import WAREHOUSE, identifier
 from parcel_promise import Hold, clean, positive, require
@@ -11,6 +12,54 @@ from shipping_review import BEIJING, parse
 from sync_order_versions import revision
 
 CHANNELS = {'inpost_home': '欧洲备货-55HU', 'inpost_locker': '欧洲备货-55ZTG'}
+
+
+def province_for(postcode):
+    """Use the same PL routing convention as the reviewed local uploader."""
+    require(re.fullmatch(r'[0-9]{2}-[0-9]{3}', postcode), 'address')
+    p, three = int(postcode[:2]), int(postcode.replace('-', '')[:3])
+    if 95 <= three <= 99 or p >= 90:
+        return 'Łódzkie'
+    if p < 10 or 266 <= three <= 269:
+        return 'Mazowieckie'
+    if 762 <= three < 770:
+        return 'Pomorskie'
+    for end, name in (
+        (14, 'Warmińsko-mazurskie'),
+        (19, 'Podlaskie'),
+        (24, 'Lubelskie'),
+        (29, 'Świętokrzyskie'),
+        (34, 'Małopolskie'),
+        (39, 'Podkarpackie'),
+        (44, 'Śląskie'),
+        (49, 'Opolskie'),
+        (59, 'Dolnośląskie'),
+        (64, 'Wielkopolskie'),
+        (68, 'Lubuskie'),
+        (69, 'Mazowieckie'),
+        (76, 'Zachodniopomorskie'),
+        (84, 'Pomorskie'),
+        (89, 'Kujawsko-pomorskie'),
+    ):
+        if p <= end:
+            return name
+    raise Hold('address')
+
+
+def shipping_detail(address, city, province):
+    """Strip full repeated place names, never substrings of a different street."""
+    text = unicodedata.normalize('NFC', address).strip()
+    places = sorted(
+        {unicodedata.normalize('NFC', v).strip() for v in (city, province)}, key=len, reverse=True
+    )
+    for place in places:
+        require(bool(place), 'address')
+        text = re.sub(r'(?<!\w)' + re.escape(place) + r'(?!\w)', ' ', text, flags=re.I)
+    text = ' '.join(text.strip(' ,.-/').split())
+    if text.casefold() in ('', 'ul', 'al', 'os', 'pl'):
+        return '1'
+    require(not any(p.casefold() in text.casefold() for p in places), 'address')
+    return text
 
 
 def manual_reference(prefixes, oid):
@@ -70,54 +119,53 @@ def destination(order, parcel, points):
         and re.fullmatch('[0-9]{2}-[0-9]{3}', postcode),
         'address',
     )
+    province = province_for(postcode)
     data = dict(
         consignee=recipient,
         tel=target['phone'][1:],
         email=target['email'],
         city=city,
-        detail=address,
+        province=province,
+        detail=shipping_detail(address, city, province),
         zipCode=postcode,
-        addressExt1='.',
+        addressExt1='',
     )
     if locker:
         data['polandParcelLocker'] = locker
     return data
 
 
-def products(order, parcel, catalog):
+def products(order, parcel, catalog, *, product_name='电子配件', include_ids=False):
     lines = parse(order.get('line_items'), list)
     require(lines and isinstance(catalog, dict), 'mapping')
     by_id = {str(line['id']): line for line in lines}
     require(len(by_id) == len(lines), 'mapping')
     by_barcode = {}
-    types = set()
+    require(type(include_ids) is bool, 'configuration')
     for key, qty in sorted(parcel['items'].items()):
         line = by_id[key]
         require(positive(qty) and qty <= line['quantity'], 'quantity')
         sku = line['sku']
         product = catalog.get(sku)
-        require(isinstance(product, dict) and product.get('mPid') == sku, 'mapping')
-        detail = {}
-        for field in ('productName', 'productSkuName', 'productSkuBarcode', 'hsCode', 'mPid', 'nsPid'):
-            value = product.get(field)
-            require(clean(value) and value.strip() == value, 'mapping')
-            detail[field] = value
-        require(re.fullmatch('[0-9]{6,12}', detail['hsCode']), 'classification')
-        if product.get('sPid'):
-            require(clean(product['sPid']), 'mapping')
-            detail['sPid'] = product['sPid']
-        kind = product.get('productType')
-        require(kind in ('P', 'T', 'M', 'D', 'S', 'SP', 'ST'), 'classification')
-        types.add(kind)
-        barcode = detail['productSkuBarcode']
+        require(isinstance(product, dict) and clean(sku), 'mapping')
+        barcode = product.get('productSkuBarcode') or product.get('sku') or sku
+        detail = dict(
+            productName=product.get('productName') or product_name,
+            productSkuName=product.get('productSkuName') or barcode,
+            productSkuBarcode=barcode,
+        )
+        require(all(clean(v) and v.strip() == v for v in detail.values()), 'mapping')
+        # Only change the wire format before a fresh review. No blind POST retry.
+        if include_ids:
+            detail.update(mPid=barcode, nsPid=barcode)
         existing = by_barcode.setdefault(barcode, dict(detail, quantity=0))
         require(
             all(existing.get(k) == detail.get(k) for k in set(existing) | set(detail) if k != 'quantity'),
             'mapping',
         )
         existing['quantity'] += qty
-    require(len(types) == 1 and by_barcode, 'classification')
-    return types.pop(), list(by_barcode.values())
+    require(by_barcode, 'mapping')
+    return 'S', list(by_barcode.values())
 
 
 def invoice(order, parcel, rule, *, prefixes, catalog, points):
@@ -137,7 +185,13 @@ def invoice(order, parcel, rule, *, prefixes, catalog, points):
         )
         cod = parcel['cod']
         require(type(cod) is int and cod >= 0 and (cod > 0) == (order['payment_method'] == 'cod'), 'amount')
-        product_type, details = products(order, parcel, catalog)
+        product_type, details = products(
+            order,
+            parcel,
+            catalog,
+            product_name=cz.get('productName', '电子配件'),
+            include_ids=cz.get('include_stock_ids', False),
+        )
         return dict(
             storehouseCode=WAREHOUSE,
             invoiceCode=manual_reference(prefixes, order['id']),

@@ -41,7 +41,7 @@ def test_two_services_prepaid_and_grouped_cod():
         and 'polandParcelLocker' not in home
         and home['channelCode'].endswith('55HU')
     )
-    assert home['tel'] == '48000000000' and home['addressExt1'] == '.'
+    assert home['tel'] == '48000000000' and home['addressExt1'] == ''
     assert payload(prepaid=True)['invoicePrice'] == '0.00'
     locker = payload('locker')
     assert locker['packType'] == '0'
@@ -54,14 +54,14 @@ def test_two_services_prepaid_and_grouped_cod():
         payload('locker', points={})
 
 
-@pytest.mark.parametrize(
-    'key', ['productName', 'productSkuName', 'hsCode', 'nsPid', 'mPid', 'productSkuBarcode', 'productType']
-)
-def test_never_invent_declaration_fields(key):
-    items = catalogue()
-    del items['NOTEBOOK'][key]
-    with pytest.raises(Hold):
-        payload(items=items)
+def test_stock_product_does_not_require_direct_ship_declaration():
+    item = payload(items={'NOTEBOOK': {'sku': 'BOOK01'}})
+    assert item['productType'] == 'S'
+    assert item['invoiceDetailsCreateRequests'] == [
+        dict(productName='电子配件', productSkuName='BOOK01', productSkuBarcode='BOOK01', quantity=1)
+    ]
+    with pytest.raises(Hold, match='mapping'):
+        payload(items={})
 
 
 def test_reference_is_site_scoped():
@@ -199,7 +199,9 @@ def test_batch_uses_customer_codes_not_position_or_presence_of_a_label():
     codes = ['ONE8001', 'ONE8002', 'ONE8003']
     result = api.lookup_many(codes)
     assert list(result) == codes and result['ONE8003'] is None
-    assert result['ONE8001']['status'] == 'shipped' and result['ONE8001']['carrier_phase'] == 'awaiting_scan'
+    assert (
+        result['ONE8001']['status'] == 'shipped' and result['ONE8001']['carrier_phase'] == 'awaiting_scan'
+    )
     assert result['ONE8002']['status'] == 'picking' and 'dispatched_at' not in result['ONE8002']
     assert remote.calls == [(STATUS, {'invoiceCodes': codes}), (TRACKS, {'queryType': 1, 'queryNo': codes})]
     track['statusName'] = '配送中'
@@ -210,7 +212,9 @@ def test_batch_uses_customer_codes_not_position_or_presence_of_a_label():
         api.lookup_many(codes)
 
 
-@pytest.mark.parametrize('codes', [[], ['ONE8001', 'ONE8001'], [f'ONE{i}' for i in range(101)], ['BAD/REF']])
+@pytest.mark.parametrize(
+    'codes', [[], ['ONE8001', 'ONE8001'], [f'ONE{i}' for i in range(101)], ['BAD/REF']]
+)
 def test_bad_batch_never_queries_warehouse(codes):
     remote = Portal()
     with pytest.raises(Hold):
@@ -296,13 +300,13 @@ def test_creation_failures_are_never_replayed_or_echoed(result):
     with pytest.raises(Hold) as exc:
         server.client().create(payload())
     assert str(exc.value) in ('provider_error', 'outcome_unknown')
-    assert server.calls == [(INVOICE, [payload()])]
+    assert server.calls == [(STATUS, {'invoiceCodes': ['ONE8001']}), (INVOICE, [payload()])]
 
 
 def test_label_does_not_confirm_dispatch():
     server = Portal()
     api = server.client()
-    assert api.create(payload()) == 'TRACK01'
+    assert api.create(payload()) == '6' * 24
     info = server.status('ONE8001', '已关联物流号', sent=False)
     assert api.lookup('ONE8001')['status'] == 'label_ready'
     info['deliverTime'] = '2026-12-17 15:10:00'
@@ -350,6 +354,10 @@ def test_no_proxy_leakage_or_unverified_redirect_with_real_request_serialization
         assert kwargs.get('verify') is True and not kwargs.get('proxies')
         captured.append(request)
         response = requests.Response()
+        if request.url == BASE_URL + STATUS:
+            response.status_code = 200
+            response._content = b'{"code":1,"datas":[]}'
+            return response
         response.status_code = 302
         response.headers['Location'] = 'https://other.invalid/capture'
         response._content = b'{}'
@@ -358,13 +366,29 @@ def test_no_proxy_leakage_or_unverified_redirect_with_real_request_serialization
 
     monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send', respond)
     monkeypatch.setenv('HTTPS_PROXY', 'http://other.invalid')
-    client = Cz02Client(account='lab', base_url=BASE_URL, salt='test-value', allow_create=True)
+    client = Cz02Client(
+        account='907-2',
+        base_url=BASE_URL,
+        salt='test-value',
+        allow_create=True,
+        before_create=lambda invoice: True,
+    )
     try:
         with pytest.raises(Hold, match='outcome_unknown'):
-            client.create(payload())
+            client.create(dict(payload(), invoiceCode='hifancypl3727'))
     finally:
         client.close()
-    assert len(captured) == 1 and captured[0].url == BASE_URL + INVOICE
-    assert 'salt' not in captured[0].headers and b'test-value' not in captured[0].body
-    wire = json.loads(captured[0].body)
-    assert json.loads(wire['data']) == [payload()] and wire['sign'] == signed_fields(wire, 'test-value')
+    assert [r.url for r in captured] == [BASE_URL + STATUS, BASE_URL + INVOICE]
+    assert 'salt' not in captured[-1].headers and b'test-value' not in captured[-1].body
+    wire = json.loads(captured[-1].body)
+    assert json.loads(wire['data']) == [dict(payload(), invoiceCode='hifancypl3727')] and wire[
+        'sign'
+    ] == signed_fields(wire, 'test-value')
+
+
+@pytest.fixture(autouse=True)
+def simulated_create_clock(tmp_path, monkeypatch):
+    import cz02_api
+
+    monkeypatch.setattr(cz02_api, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(cz02_api, 'Path', type('Home', (), {'home': lambda: tmp_path}))

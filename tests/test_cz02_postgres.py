@@ -75,7 +75,7 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     def create_once():
         with pilot.transaction() as c:
             assert scalar(c, "SELECT result FROM cz02_submissions WHERE ref=?", (order[-1],)) == 'pending'
-        return [dict(invoiceCode='ONE9201', pickCode='TR9201')]
+        return [dict(invoiceCode='ONE9201', pickCode='777777777777777777779201')]
 
     remote.responses[INVOICE] = create_once
 
@@ -89,8 +89,11 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
         assert sorted(workers.map(submit, range(2))) == ['created', 'unknown']
     assert sum(path == INVOICE for path, _ in remote.calls) == 1
     page = preview(db, order[0], ctx.cfg, order[1])
-    assert page['status'] == 'hold' and page['submission'] == {'invoice_code': 'ONE9201', 'result': 'created'}
-    assert 'example.invalid' not in str(page) and 'TR9201' not in str(page)
+    assert page['status'] == 'hold' and page['submission'] == {
+        'invoice_code': 'ONE9201',
+        'result': 'created',
+    }
+    assert 'example.invalid' not in str(page) and '777777777777777777779201' not in str(page)
     with pytest.raises(Hold):
         export(db, order[0], ctx.cfg, *order[1:], (10, 1500))
     with pytest.raises(Hold):
@@ -98,11 +101,11 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     before = inventory(db)
     db.rollback()
     pilot.clock = lambda: NOW + timedelta(days=1)
-    remote.status('ONE9201', '已关联物流号', 'TR9201', False)
+    remote.status('ONE9201', '已关联物流号', '777777777777777777779201', False)
     assert pilot.refresh(*order) == dict(status='reserved', planned_day=None)
     assert inventory(db) == before
     db.rollback()
-    remote.status('ONE9201', pick='TR9201')
+    remote.status('ONE9201', pick='777777777777777777779201')
     remote.responses[TRACKS][0]['statusName'] = '未上线'
     assert pilot.refresh(*order)['status'] == 'shipped'
     assert pilot.refresh(*order)['status'] == 'repeat'
@@ -113,9 +116,9 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
     assert pilot.refresh(*order)['status'] == 'shipped'
     assert preview(db, order[0], ctx.cfg, order[1])['parcels'][0]['carrier_phase'] == 'in_transit'
     db.rollback()
-    remote.status('ONE9201', '已签收', 'TR9201')
+    remote.status('ONE9201', '已签收', '777777777777777777779201')
     assert pilot.refresh(*order)['status'] == 'delivered'
-    remote.status('ONE9201', '已退回', 'TR9201')
+    remote.status('ONE9201', '已退回', '777777777777777777779201')
     assert pilot.refresh(*order)['status'] == 'exception'
     assert inventory(db)[1][1] == before[1][1] - 1
     assert scalar(db, 'SELECT count(*) FROM order_notification_jobs') == 0
@@ -126,28 +129,28 @@ def test_committed_claim_before_post_double_click_then_delivery_and_return(db, c
 
 def test_label_before_picking_never_consumes_stock_or_proves_dispatch(db, ctx):
     pilot, remote, order = setup_order(db, ctx, 9214)
-    remote.responses[INVOICE] = [dict(invoiceCode='ONE9214', pickCode='TR9214')]
+    remote.responses[INVOICE] = [dict(invoiceCode='ONE9214', pickCode='777777777777777777779214')]
     assert pilot.submit(*order, review_token=pilot.review(*order)['review_token'])['status'] == 'created'
     pilot.clock = lambda: NOW + timedelta(days=1)
     before = inventory(db)
     db.rollback()
     for state in ('已关联物流号', '开始拣货', '拣货中', '待复核', '已打包'):
-        remote.status('ONE9214', state, pick='TR9214', sent=False)
+        remote.status('ONE9214', state, pick='777777777777777777779214', sent=False)
         remote.responses[TRACKS] = []
         assert pilot.refresh(*order)['status'] in ('reserved', 'repeat')
         assert inventory(db) == before
         db.rollback()
-    remote.status('ONE9214', '开始拣货', pick='TR9214', sent=False)
+    remote.status('ONE9214', '开始拣货', pick='777777777777777777779214', sent=False)
     assert pilot.refresh(*order) == dict(status='hold', reason='regression')
     assert inventory(db) == before
 
 
 def test_carrier_scan_cannot_revert_or_double_consume(db, ctx):
     pilot, remote, order = setup_order(db, ctx, 9215)
-    remote.responses[INVOICE] = [dict(invoiceCode='ONE9215', pickCode='TR9215')]
+    remote.responses[INVOICE] = [dict(invoiceCode='ONE9215', pickCode='777777777777777777779215')]
     pilot.submit(*order, review_token=pilot.review(*order)['review_token'])
     pilot.clock = lambda: NOW + timedelta(days=1)
-    remote.status('ONE9215', pick='TR9215')
+    remote.status('ONE9215', pick='777777777777777777779215')
     remote.responses[TRACKS][0]['statusName'] = '配送中'
     assert pilot.refresh(*order)['status'] == 'shipped'
     dispatched = inventory(db)
@@ -203,7 +206,7 @@ def test_manual_invoice_read_only_and_no_second_upload(db, ctx):
 def test_review_changed_or_revoked_and_source_cancellation_during_preflight(db, ctx):
     pilot, remote, order = setup_order(db, ctx, 9204)
     token = pilot.review(*order)['review_token']
-    pilot.catalog['NOTEBOOK']['nsPid'] = 'OTHER'
+    pilot.catalog['NOTEBOOK']['productSkuName'] = 'OTHER'
     with pytest.raises(Hold, match='changed'):
         pilot.submit(*order, review_token=token)
     pilot.catalog = catalogue()
@@ -240,7 +243,7 @@ def test_approved_split_uses_only_own_items_and_rejects_cod_difference(db, ctx):
     payload = next(data[0] for path, data in remote.calls if path == INVOICE)
     assert 'Test 99' not in str(payload)
     assert payload['consignee'] == 'Demo Buyer'
-    event = remote.status('ONE9205')
+    event = remote.status('ONE9205', pick='6' * 24)
     event['invoicePrice'] = '130.01'
     pilot.clock = lambda: NOW + timedelta(days=1)
     frozen = inventory(db)
@@ -265,7 +268,7 @@ def test_pending_lookup_requires_current_warehouse_grants_and_never_edits_the_so
     with pytest.raises(Hold, match='scope'):
         pilot.review(employee, *order[1:])
     assert remote.calls == []
-    remote.responses[INVOICE] = [dict(invoiceCode='ONE9206', pickCode='TR9206')]
+    remote.responses[INVOICE] = [dict(invoiceCode='ONE9206', pickCode='777777777777777777779206')]
     token = pilot.review(*order)['review_token']
     assert pilot.submit(*order, review_token=token)['status'] == 'created'
     page = preview(db, employee, pilot.config, order[1])
@@ -276,10 +279,18 @@ def test_pending_lookup_requires_current_warehouse_grants_and_never_edits_the_so
         pilot.refresh(employee, *order[1:])
     assert len(remote.calls) == calls
     pilot.clock = lambda: NOW + timedelta(days=1)
-    remote.status('ONE9206', pick='TR9206')
+    remote.status('ONE9206', pick='777777777777777777779206')
     tracking = remote.responses.pop(TRACKS)
     remote.responses[TRACKS] = []
     assert pilot.refresh(*order) == dict(status='hold', reason='unavailable')
     remote.responses[TRACKS] = tracking
     assert pilot.refresh(*order)['status'] == 'shipped'
     assert scalar(db, 'SELECT status FROM orders WHERE id=?', (order[1],)) == 'processing'
+
+
+@pytest.fixture(autouse=True)
+def simulated_create_clock(tmp_path, monkeypatch):
+    import cz02_api
+
+    monkeypatch.setattr(cz02_api, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(cz02_api, 'Path', type('Home', (), {'home': lambda: tmp_path}))

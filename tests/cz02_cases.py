@@ -83,7 +83,7 @@ class Portal:
             result = [
                 {
                     'invoiceCode': inner[0]['invoiceCode'],
-                    'pickCode': 'TRACK01',
+                    'pickCode': '6' * 24,
                     'labelUrl': 'https://private.invalid',
                 }
             ]
@@ -91,6 +91,14 @@ class Portal:
             result = result()
         if isinstance(result, Exception):
             raise result
+        if (
+            path == INVOICE
+            and isinstance(result, list)
+            and len(result) == 1
+            and isinstance(result[0], dict)
+        ):
+            if result[0].get('pickCode'):
+                self.responses[STATUS] = [dict(result[0], statusName='已关联物流号')]
         return result if isinstance(result, Reply) else Reply({'code': 1, 'datas': result})
 
     def status(self, code, name='已发货', pick='TRACK01', sent=True):

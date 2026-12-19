@@ -1,14 +1,46 @@
 """CZ02 supplier API. No implicit configuration, web session, redirects or write retries."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import os
+from pathlib import Path
 import re
+from threading import Lock
+from time import sleep
+from zoneinfo import ZoneInfo
 
 import requests
 
 from cz02_v2 import BASE_URL, INVOICE, STATUS, STOCK, TRACKS, envelope
-from parcel_promise import Hold, require
+from parcel_promise import Hold, minor, require
 
 WAREHOUSE = 'CZ02'
+BEIJING = ZoneInfo('Asia/Shanghai')
+CREATE_INTERVAL = 3.5
+READBACK_DELAY = 3.0
+_writer = Lock()
+
+
+@contextmanager
+def _serial_create():
+    """Single execution account on the authorized host. OS releases locks on crash."""
+    with _writer:
+        directory = Path.home() / '.woo-cz02'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        with (directory / 'v2-create.lock').open('a+b') as lock:
+            if os.name == 'nt':
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            # Even the first call after a crash/restart must wait a full interval.
+            sleep(CREATE_INTERVAL)
+            yield
+
 
 STATES = {
     '已创建': 'accepted',
@@ -29,7 +61,7 @@ STATES = {
 }
 OUTBOUND = {'shipped', 'in_transit', 'delivered', 'refused', 'returning', 'returned'}
 NUMERIC = {
-    '5': {'accepted', 'picking'},
+    '5': {'accepted', 'picking', 'label_ready'},
     '10': {'accepted', 'picking', 'packed', 'label_ready'},
     '60': {'shipped'},
     '70': {'in_transit'},
@@ -55,7 +87,8 @@ def timestamp(value, zone):
             require(zone is not None, 'timezone')
             when = when.replace(tzinfo=zone)
             require(
-                when.utcoffset() is not None and when.replace(fold=1).utcoffset() == when.utcoffset(), 'time'
+                when.utcoffset() is not None and when.replace(fold=1).utcoffset() == when.utcoffset(),
+                'time',
             )
         return when.astimezone(timezone.utc).isoformat()
     except Hold:
@@ -96,9 +129,10 @@ class Cz02Client:
         salt,
         app_key=None,
         owner_code=None,
-        clock_zone=None,
+        clock_zone=BEIJING,
         allow_create=False,
-        session=None
+        before_create=None,
+        session=None,
     ):
         self.account = identifier(account)
         self.app_key = self.account if app_key is None else identifier(app_key)
@@ -107,7 +141,9 @@ class Cz02Client:
             isinstance(base_url, str)
             and (
                 base_url in (BASE_URL, BASE_URL + '/')
-                or (session is not None and re.fullmatch(r'https://[a-z0-9-]+\.invalid/apicall/?', base_url))
+                or (
+                    session is not None and re.fullmatch(r'https://[a-z0-9-]+\.invalid/apicall/?', base_url)
+                )
             ),
             'endpoint',
         )
@@ -116,6 +152,8 @@ class Cz02Client:
         self._salt = salt
         self.clock_zone = clock_zone
         self.allow_create = allow_create is True
+        self.before_create = before_create
+        self.last_verified = None
         self._session = session if session is not None else requests.Session()
         self._session.trust_env = False
 
@@ -140,7 +178,7 @@ class Cz02Client:
         except (requests.RequestException, ValueError, TypeError):
             raise Hold(error) from None
         require(isinstance(obj, dict) and str(obj.get('code')) == '1' and 'datas' in obj, error)
-        require(not obj.get('errorMsg') and not obj.get('failMessage'), error)
+        require(not any(obj.get(k) for k in ('errorMsg', 'failMessage', 'errorMessage')), error)
         return obj['datas']
 
     def inventory(self):
@@ -163,6 +201,12 @@ class Cz02Client:
 
     def lookup(self, code):
         return self.lookup_many([code])[code]
+
+    def invoice_status(self, code):
+        """A missing invoice is only established by an explicit successful empty list."""
+        code = identifier(code)
+        rows = self._post(STATUS, {'invoiceCodes': [code]})
+        return index_rows(rows, 'invoiceCode', {code}, self.account).get(code)
 
     def lookup_many(self, codes):
         """Two signed reads. V2 can omit pre-dispatch parcels from the logistics response."""
@@ -208,7 +252,9 @@ class Cz02Client:
                 require(STATES.get(logistics) == state, 'conflict')
         if row.get('uploadTime'):
             result['uploaded_at'] = timestamp(row['uploadTime'], self.clock_zone)
-            require(datetime.fromisoformat(result['uploaded_at']) <= datetime.fromisoformat(created), 'time')
+            require(
+                datetime.fromisoformat(result['uploaded_at']) <= datetime.fromisoformat(created), 'time'
+            )
         if state in OUTBOUND:
             require(pick and row.get('outboundTime'), 'proof')
             require(proof, 'unavailable')
@@ -245,16 +291,56 @@ class Cz02Client:
             and 'tenantCode' not in invoice,
             'scope',
         )
-        data = self._post(INVOICE, [invoice])
-        # V2 acknowledges each invoice separately, even on top-level success.
-        require(
-            isinstance(data, list)
-            and len(data) == 1
-            and isinstance(data[0], dict)
-            and data[0].get('invoiceCode') == code,
-            'outcome_unknown',
-        )
-        row = data[0]
-        valid_row(row, self.account)
-        require(row.get('pickCode'), 'outcome_unknown')
-        return identifier(row['pickCode'])
+        self.last_verified = None
+        require(self.allow_create, 'disabled')
+        if self.base_url == BASE_URL:
+            require(
+                self.account == self.app_key == '907-2'
+                and self.owner_code is None
+                and code == 'hifancypl3727',
+                'scope',
+            )
+            require(callable(self.before_create), 'approval')
+        with _serial_create():
+            if self.before_create is not None:
+                require(self.before_create(invoice) is True, 'approval')
+            require(self.invoice_status(code) is None, 'duplicate')
+            data = self._post(INVOICE, [invoice])
+            require(
+                isinstance(data, list)
+                and len(data) == 1
+                and isinstance(data[0], dict)
+                and data[0].get('invoiceCode') == code,
+                'outcome_unknown',
+            )
+            ack = data[0]
+            valid_row(ack, self.account)
+            sleep(READBACK_DELAY)
+            try:
+                row = self.invoice_status(code)
+                require(row is not None, 'outcome_unknown')
+                pick = row.get('pickCode')
+                require(isinstance(pick, str) and re.fullmatch('[0-9]{24}', pick), 'outcome_unknown')
+                require(ack.get('pickCode') in (None, '', pick), 'outcome_unknown')
+                for evidence in (ack, row):
+                    for key in ('currency', 'channelCode', 'polandParcelLocker'):
+                        require(key not in evidence or evidence[key] == invoice.get(key), 'outcome_unknown')
+                    if 'invoicePrice' in evidence:
+                        require(
+                            minor(str(evidence['invoicePrice'])) == minor(invoice['invoicePrice']),
+                            'outcome_unknown',
+                        )
+                require(
+                    isinstance(row.get('statusName'), str) and row['statusName'] in STATES,
+                    'outcome_unknown',
+                )
+                if 'status' in row:
+                    require(
+                        STATES[row['statusName']] in NUMERIC.get(str(row['status']), ()), 'outcome_unknown'
+                    )
+                self.last_verified = dict(invoiceCode=code, statusName=row['statusName'], pickCode=pick)
+                if 'status' in row:
+                    self.last_verified['status'] = row['status']
+                return pick
+            except Hold:
+                raise Hold('outcome_unknown') from None
