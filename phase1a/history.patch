@@ -1,0 +1,237 @@
+--- a/auto_confirm.py
++++ b/auto_confirm.py
+@@ -98,4 +98,8 @@
+
+
++def _phase1a_candidates(conn):
++    return 'phase1a_partner_orders' if hasattr(conn, '_raw') else 'orders'
++
++
+ def find_confirmable_orders(conn, since, order_id=None, include_completed=False):
+     """COD orders in the 待确认结局 queue whose carrier status is delivered.
+@@ -110,5 +114,5 @@
+         """
+         SELECT o.id, o.number, o.source, o.status
+-        FROM orders o
++        FROM """ + _phase1a_candidates(conn) + """ o
+         LEFT JOIN sites s ON o.source = s.url
+         LEFT JOIN shipping_logs sl ON sl.id = (
+@@ -142,5 +146,5 @@
+         """
+         SELECT COUNT(*)
+-        FROM orders o
++        FROM """ + _phase1a_candidates(conn) + """ o
+         LEFT JOIN sites s ON o.source = s.url
+         LEFT JOIN shipping_logs sl ON sl.id = (
+@@ -294,4 +298,5 @@
+         allowed_sources,
+     )
++    sql = sql.replace('FROM orders o', 'FROM ' + _phase1a_candidates(conn) + ' o')
+     return conn.execute(sql + " ORDER BY o.date_created ASC", params).fetchall()
+
+@@ -341,4 +346,7 @@
+     if is_site_archived(site) or (conn is not None and is_site_archived(conn, site['id'])):
+         return False, "站点连接已删除，未提交远程签收确认"
++    if hasattr(conn, '_raw') and not conn.execute(
++            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (oid,)).fetchone():
++        return False, 'CZ02 read only'
+     wid = woo_post_id(oid)
+     url = f"{site['url']}/wp-json/wc/v3/orders/{wid}"
+--- a/fulfillment_woocommerce.py
++++ b/fulfillment_woocommerce.py
+@@ -497,4 +497,7 @@
+     if not shipment_row:
+         raise DomainError("包裹不存在", "shipment_not_found")
++    if hasattr(conn, '_raw') and not conn.execute(
++            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (shipment_row["order_id"],)).fetchone():
++        raise DomainError('CZ02 read only', 'completion_blocked')
+     shipment = dict(shipment_row)
+     order = conn.execute("SELECT * FROM orders WHERE id=?", (shipment["order_id"],)).fetchone()
+@@ -621,4 +624,7 @@
+
+ def complete_order(conn, order_id: str) -> dict:
++    if hasattr(conn, '_raw') and not conn.execute(
++            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
++        raise DomainError('CZ02 read only', 'completion_blocked')
+     allowed, reason = completion_guard(conn, order_id)
+     if not allowed:
+--- a/external_operations.py
++++ b/external_operations.py
+@@ -59,4 +59,7 @@
+         connection.execute('SELECT pg_advisory_xact_lock(?,hashtext(?))',
+                            (SHIPMENT_LOCK_NAMESPACE, str(order_id)))
++        if hasattr(connection, '_raw') and not connection.execute(
++                'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
++            raise PermissionError('CZ02 read only')
+     request_hash = canonical_hash(request_payload)
+     key = make_idempotency_key(operation_type, order_id, request_payload)
+--- a/app.py
++++ b/app.py
+@@ -1477,8 +1477,18 @@
+
+
++def _phase1a_partner_table(partner_id):
++    return 'phase1a_partner_orders' if int(partner_id) == 1 and sqlite3.is_postgres_backend() else 'orders'
++
++
+ @app.before_request
+ def _enforce_frozen_legacy_partner_readonly():
+     from legacy_partner_scope import is_frozen_legacy_partner_user, is_readonly_allowed_mutation_path
+     if is_frozen_legacy_partner_user(current_user):
++        from legacy_partner_scope import phase1a_read_path
++        if request.method in ('GET', 'HEAD', 'OPTIONS'):
++            if not phase1a_read_path(request.url_rule.rule if request.url_rule else '', current_user):
++                return jsonify({'error': '当前账号仅开放历史只读入口'}), 403
++        elif not is_readonly_allowed_mutation_path(request.path):
++            return jsonify({'error': '当前账号禁止更改业务数据'}), 403
+         if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
+             if not is_readonly_allowed_mutation_path(request.path):
+@@ -12594,5 +12604,5 @@
+                               THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) as shipping_loss,
+             SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1 THEN 1 ELSE 0 END) as undelivered_orders
+-        FROM orders
++        FROM {_phase1a_partner_table(partner_id)}
+         WHERE source IN ({placeholders})
+         AND currency = ?
+@@ -12674,5 +12684,5 @@
+                    is_undelivered, shipping_loss_amount,
+                    billing
+-            FROM orders
++            FROM {_phase1a_partner_table(partner_id)}
+             WHERE source IN ({placeholders})
+             AND currency = ?
+@@ -13336,5 +13346,5 @@
+         SELECT id, number, status, total, shipping_total, shipping_loss_amount,
+                is_undelivered, currency, date_created
+-        FROM orders
++        FROM {_phase1a_partner_table(partner_id)}
+         WHERE source IN ({placeholders})
+           AND currency = ?
+@@ -13818,5 +13828,5 @@
+         where_sql = ' AND '.join(conditions)
+
+-        total = conn.execute(f'SELECT COUNT(*) FROM orders WHERE {where_sql}', params).fetchone()[0]
++        total = conn.execute(f'SELECT COUNT(*) FROM {_phase1a_partner_table(partner_id)} WHERE {where_sql}', params).fetchone()[0]
+
+         offset = (requested_page - 1) * requested_per_page
+@@ -13829,5 +13839,5 @@
+                    total, shipping_total, line_items, source, billing,
+                    is_undelivered, shipping_loss_amount
+-            FROM orders WHERE {where_sql}
++            FROM {_phase1a_partner_table(partner_id)} WHERE {where_sql}
+             ORDER BY date_created DESC, id DESC
+             {limit_sql}
+@@ -14172,5 +14182,5 @@
+                 COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
+                                   THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) as shipping_loss
+-            FROM orders
++            FROM {_phase1a_partner_table(partner_id)}
+             WHERE source IN ({placeholders}) AND currency = ? {date_cond}
+             GROUP BY source
+@@ -14328,5 +14338,5 @@
+         orders = conn.execute(f'''
+             SELECT id, line_items, source, currency, warehouse_id, date_created
+-            FROM orders
++            FROM {_phase1a_partner_table(partner_id)}
+             WHERE source IN ({placeholders})
+             AND currency = ?
+@@ -14516,5 +14526,5 @@
+                 COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
+                                   THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) AS loss
+-            FROM orders
++            FROM {_phase1a_partner_table(partner_id)}
+             WHERE source IN ({placeholders})
+               AND currency = ?
+@@ -19472,4 +19482,9 @@
+         return jsonify({'success': False, 'error': '订单不存在'}), 404
+
++    if sqlite3.is_postgres_backend() and not conn.execute(
++            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
++        conn.close()
++        return jsonify({'success': False, 'error': '捷克仓仅允许本地工具回填'}), 409
++
+     # Defence in depth for stale browser tabs or direct API calls.  The legacy
+     # partner must never ship an order containing one of the four WMS-managed
+--- a/db_backend.py
++++ b/db_backend.py
+@@ -978,13 +978,6 @@
+             return self
+         compiled = self.connection.compile(text, params)
+-        try:
+-            import legacy_partner_scope as _lps
+-            if _lps.is_frozen_legacy_partner_user():
+-                _lps.check_db_write_allowed_for_legacy_partner(compiled.sql)
+-                compiled.sql = _lps.rewrite_orders_sql_for_legacy_partner(compiled.sql, _code_spans)
+-        except PermissionError:
+-            raise
+-        except Exception:
+-            pass
++        from legacy_partner_scope import phase1a_scope
++        phase1a_scope(self._raw, compiled.sql)
+         automatic_returning = False
+         primary_key = None
+@@ -1023,4 +1016,6 @@
+         self._synthetic = None
+         compiled = self.connection.compile(str(sql), ())
++        from legacy_partner_scope import phase1a_scope
++        phase1a_scope(self._raw, compiled.sql)
+         converted = (
+             _convert_boolean_params(params, set(compiled.boolean_param_positions))
+--- a/partner_statement_sources.py
++++ b/partner_statement_sources.py
+@@ -424,4 +424,6 @@
+     sites, start, end, scope_sql, scope_args = _scope(conn, partner, year, month, site_filter, manager_filter)
+     site_index = {site['url']: site for site in sites}
++    if int(partner['id']) == 1 and hasattr(conn, '_raw'):
++        scope_sql += " AND o.id IN (SELECT id FROM phase1a_partner_orders)"
+     orders = rows(conn, f'''SELECT o.id,o.number,o.source,o.status,o.payment_method,o.total,o.shipping_total,
+         o.date_created,o.currency,o.warehouse_id,o.line_items,o.is_undelivered,o.is_problem_return,o.shipping_loss_amount
+--- a/legacy_partner_scope.py
++++ b/legacy_partner_scope.py
+@@ -126,2 +126,46 @@
+         return
+     raise PermissionError("当前账号已切换为历史订单只读模式，禁止执行写操作")
++
++# Phase 1A: legacy reads resolve to security-barrier views under a non-inheriting
++# role. No SQL token substitutions, cache exports or unscoped fallback on error.
++def phase1a_read_path(rule, user):
++    if rule in {'/partner-reconciliation','/api/reconciliation/statements','/api/reconciliation/orders',
++                '/api/reconciliation/summary-stats','/api/reconciliation/receipts','/api/reconciliation/rate',
++                '/api/reconciliation/statements/<int:stmt_id>',
++                '/api/reconciliation/statements/<int:stmt_id>/snapshot-orders',
++                '/api/reconciliation/statements/<int:stmt_id>/versions',
++                }:
++        return int(user.id) in (10, 11)
++    return rule in {'/', '/login','/logout','/orders','/customers','/shipping','/static/<path:filename>',
++                    '/api/order/<order_id>','/api/customer/<email>', '/api/customer/quality',
++                    '/api/shipping/pending','/api/shipping/shipped','/api/shipping/find-by-tracking',
++                    '/api/shipping/carriers','/api/shipping/carriers-for-site',
++                    '/api/shipping/export/dpd','/api/shipping/export/inpost','/api/shipping/export/list',
++                    '/api/export_orders','/api/user/preferences','/api/exchange-rates'}
++
++
++def phase1a_scope(cursor, sql):
++    from flask import g, has_request_context, session, request
++    if not has_request_context():
++        return
++    user = getattr(g, '_login_user', None)
++    ids = {int(v) for v in (session.get('_user_id'), getattr(user,'id',None)) if v is not None}
++    protected = ids & FROZEN_LEGACY_PARTNER_USER_IDS
++    if not protected:
++        return
++    if len(ids) != 1 or cursor.connection.autocommit:
++        raise PermissionError('ambiguous history session')
++    if request.method == 'POST' and is_readonly_allowed_mutation_path(request.path):
++        # The four authentication/preference endpoints retain their pre-existing,
++        # limited writes. Never allow business data reads via the normal role here.
++        if re.match(r'^\s*(?:UPDATE|INSERT\s+INTO)\s+(?:public\.)?(?:users|user_preferences)\b', sql, re.I):
++            cursor.execute("SET LOCAL ROLE NONE")
++            cursor.execute("SET LOCAL search_path=public")
++            return
++    if not re.match(r'^\s*(?:SELECT|WITH)\b', sql, re.I):
++        raise PermissionError('read only')
++    cursor.execute("SET LOCAL ROLE phase1a_reader")
++    cursor.execute("SET LOCAL search_path=phase1a_history,public")
++    cursor.execute("SELECT set_config('phase1a.uid', %s, true)", (str(next(iter(protected))),))
++    if not cursor.fetchone():
++        raise PermissionError('history scope unavailable')
