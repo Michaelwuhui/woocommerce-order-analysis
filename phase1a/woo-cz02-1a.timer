@@ -1,0 +1,11 @@
+[Unit]
+Description=CZ02 dry-run cadence at :00 and :30 Beijing
+
+[Timer]
+OnCalendar=*-*-* *:00,30:00 Asia/Shanghai
+Persistent=true
+AccuracySec=10s
+Unit=woo-cz02-1a.service
+
+[Install]
+WantedBy=timers.target

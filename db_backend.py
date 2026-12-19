@@ -977,15 +977,8 @@ class PgCompatCursor:
             self.connection._last_changes = 0
             return self
         compiled = self.connection.compile(text, params)
-        try:
-            import legacy_partner_scope as _lps
-            if _lps.is_frozen_legacy_partner_user():
-                _lps.check_db_write_allowed_for_legacy_partner(compiled.sql)
-                compiled.sql = _lps.rewrite_orders_sql_for_legacy_partner(compiled.sql, _code_spans)
-        except PermissionError:
-            raise
-        except Exception:
-            pass
+        from legacy_partner_scope import phase1a_scope
+        phase1a_scope(self._raw, compiled.sql)
         automatic_returning = False
         primary_key = None
         if compiled.table and not compiled.user_returning:
@@ -1022,6 +1015,8 @@ class PgCompatCursor:
     def executemany(self, sql, seq_of_params):
         self._synthetic = None
         compiled = self.connection.compile(str(sql), ())
+        from legacy_partner_scope import phase1a_scope
+        phase1a_scope(self._raw, compiled.sql)
         converted = (
             _convert_boolean_params(params, set(compiled.boolean_param_positions))
             for params in seq_of_params

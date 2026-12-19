@@ -97,6 +97,10 @@ def get_returned_since(conn):
     return row[0] if row and row[0] else None
 
 
+def _phase1a_candidates(conn):
+    return 'phase1a_partner_orders' if hasattr(conn, '_raw') else 'orders'
+
+
 def find_confirmable_orders(conn, since, order_id=None, include_completed=False):
     """COD orders in the 待确认结局 queue whose carrier status is delivered.
 
@@ -109,7 +113,7 @@ def find_confirmable_orders(conn, since, order_id=None, include_completed=False)
     return conn.execute(
         """
         SELECT o.id, o.number, o.source, o.status
-        FROM orders o
+        FROM """ + _phase1a_candidates(conn) + """ o
         LEFT JOIN sites s ON o.source = s.url
         LEFT JOIN shipping_logs sl ON sl.id = (
             SELECT id FROM shipping_logs WHERE order_id = o.id ORDER BY id DESC LIMIT 1
@@ -141,7 +145,7 @@ def count_confirmable(conn, since):
     return conn.execute(
         """
         SELECT COUNT(*)
-        FROM orders o
+        FROM """ + _phase1a_candidates(conn) + """ o
         LEFT JOIN sites s ON o.source = s.url
         LEFT JOIN shipping_logs sl ON sl.id = (
             SELECT id FROM shipping_logs WHERE order_id = o.id ORDER BY id DESC LIMIT 1
@@ -293,6 +297,7 @@ def list_returnable_orders(conn, allowed_sources=None):
         "o.id, o.number, o.source, o.status, o.shipping_total, o.currency",
         allowed_sources,
     )
+    sql = sql.replace('FROM orders o', 'FROM ' + _phase1a_candidates(conn) + ' o')
     return conn.execute(sql + " ORDER BY o.date_created ASC", params).fetchall()
 
 
@@ -340,6 +345,9 @@ def _complete_remote(site, oid, conn=None):
     Mirrors app.confirm_order_delivery's WC push (fires the completed email)."""
     if is_site_archived(site) or (conn is not None and is_site_archived(conn, site['id'])):
         return False, "站点连接已删除，未提交远程签收确认"
+    if hasattr(conn, '_raw') and not conn.execute(
+            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (oid,)).fetchone():
+        return False, 'CZ02 read only'
     wid = woo_post_id(oid)
     url = f"{site['url']}/wp-json/wc/v3/orders/{wid}"
     try:

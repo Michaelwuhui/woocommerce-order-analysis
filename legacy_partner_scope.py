@@ -125,3 +125,47 @@ def check_db_write_allowed_for_legacy_partner(sql: str) -> None:
     if _ALLOWED_WRITE_TABLE_RE.match(sql or ""):
         return
     raise PermissionError("当前账号已切换为历史订单只读模式，禁止执行写操作")
+
+# Phase 1A: legacy reads resolve to security-barrier views under a non-inheriting
+# role. No SQL token substitutions, cache exports or unscoped fallback on error.
+def phase1a_read_path(rule, user):
+    if rule in {'/partner-reconciliation','/api/reconciliation/statements','/api/reconciliation/orders',
+                '/api/reconciliation/summary-stats','/api/reconciliation/receipts','/api/reconciliation/rate',
+                '/api/reconciliation/statements/<int:stmt_id>',
+                '/api/reconciliation/statements/<int:stmt_id>/snapshot-orders',
+                '/api/reconciliation/statements/<int:stmt_id>/versions',
+                }:
+        return int(user.id) in (10, 11)
+    return rule in {'/', '/login','/logout','/orders','/customers','/shipping','/static/<path:filename>',
+                    '/api/order/<order_id>','/api/customer/<email>', '/api/customer/quality',
+                    '/api/shipping/pending','/api/shipping/shipped','/api/shipping/find-by-tracking',
+                    '/api/shipping/carriers','/api/shipping/carriers-for-site',
+                    '/api/shipping/export/dpd','/api/shipping/export/inpost','/api/shipping/export/list',
+                    '/api/export_orders','/api/user/preferences','/api/exchange-rates'}
+
+
+def phase1a_scope(cursor, sql):
+    from flask import g, has_request_context, session, request
+    if not has_request_context():
+        return
+    user = getattr(g, '_login_user', None)
+    ids = {int(v) for v in (session.get('_user_id'), getattr(user,'id',None)) if v is not None}
+    protected = ids & FROZEN_LEGACY_PARTNER_USER_IDS
+    if not protected:
+        return
+    if len(ids) != 1 or cursor.connection.autocommit:
+        raise PermissionError('ambiguous history session')
+    if request.method == 'POST' and is_readonly_allowed_mutation_path(request.path):
+        # The four authentication/preference endpoints retain their pre-existing,
+        # limited writes. Never allow business data reads via the normal role here.
+        if re.match(r'^\s*(?:UPDATE|INSERT\s+INTO)\s+(?:public\.)?(?:users|user_preferences)\b', sql, re.I):
+            cursor.execute("SET LOCAL ROLE NONE")
+            cursor.execute("SET LOCAL search_path=public")
+            return
+    if not re.match(r'^\s*(?:SELECT|WITH)\b', sql, re.I):
+        raise PermissionError('read only')
+    cursor.execute("SET LOCAL ROLE phase1a_reader")
+    cursor.execute("SET LOCAL search_path=phase1a_history,public")
+    cursor.execute("SELECT set_config('phase1a.uid', %s, true)", (str(next(iter(protected))),))
+    if not cursor.fetchone():
+        raise PermissionError('history scope unavailable')

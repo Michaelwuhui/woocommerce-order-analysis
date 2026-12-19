@@ -1476,10 +1476,20 @@ def all_site_sync_required(f):
     return decorated_function
 
 
+def _phase1a_partner_table(partner_id):
+    return 'phase1a_partner_orders' if int(partner_id) == 1 and sqlite3.is_postgres_backend() else 'orders'
+
+
 @app.before_request
 def _enforce_frozen_legacy_partner_readonly():
     from legacy_partner_scope import is_frozen_legacy_partner_user, is_readonly_allowed_mutation_path
     if is_frozen_legacy_partner_user(current_user):
+        from legacy_partner_scope import phase1a_read_path
+        if request.method in ('GET', 'HEAD', 'OPTIONS'):
+            if not phase1a_read_path(request.url_rule.rule if request.url_rule else '', current_user):
+                return jsonify({'error': '当前账号仅开放历史只读入口'}), 403
+        elif not is_readonly_allowed_mutation_path(request.path):
+            return jsonify({'error': '当前账号禁止更改业务数据'}), 403
         if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
             if not is_readonly_allowed_mutation_path(request.path):
                 return jsonify({
@@ -12749,7 +12759,7 @@ def _calc_partner_net_sales(partner_id, year, month):
             COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
                               THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) as shipping_loss,
             SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1 THEN 1 ELSE 0 END) as undelivered_orders
-        FROM orders
+        FROM {_phase1a_partner_table(partner_id)}
         WHERE source IN ({placeholders})
         AND currency = ?
         AND strftime('%Y-%m', date_created) = ?
@@ -12829,7 +12839,7 @@ def _calc_partner_recon_detail(partner_id, year, month, site_filter=None, manage
                    line_items, source, date_created, warehouse_id,
                    is_undelivered, shipping_loss_amount,
                    billing
-            FROM orders
+            FROM {_phase1a_partner_table(partner_id)}
             WHERE source IN ({placeholders})
             AND currency = ?
             AND strftime('%Y-%m', date_created) = ?
@@ -13488,7 +13498,7 @@ def _snapshot_statement_orders(statement_id, partner_id, year, month, conn):
     rows = conn.execute(f'''
         SELECT id, number, status, total, shipping_total, shipping_loss_amount,
                is_undelivered, currency, date_created
-        FROM orders
+        FROM {_phase1a_partner_table(partner_id)}
         WHERE source IN ({placeholders})
           AND currency = ?
           AND strftime('%Y-%m', date_created) = ?
@@ -13970,7 +13980,7 @@ def api_recon_orders():
             params.extend([like, like, like])
         where_sql = ' AND '.join(conditions)
 
-        total = conn.execute(f'SELECT COUNT(*) FROM orders WHERE {where_sql}', params).fetchone()[0]
+        total = conn.execute(f'SELECT COUNT(*) FROM {_phase1a_partner_table(partner_id)} WHERE {where_sql}', params).fetchone()[0]
 
         offset = (requested_page - 1) * requested_per_page
         limit_sql = f'LIMIT {requested_per_page} OFFSET {offset}'
@@ -13981,7 +13991,7 @@ def api_recon_orders():
             SELECT id, number, status, payment_method, currency, date_created,
                    total, shipping_total, line_items, source, billing, warehouse_id,
                    is_undelivered, shipping_loss_amount
-            FROM orders WHERE {where_sql}
+            FROM {_phase1a_partner_table(partner_id)} WHERE {where_sql}
             ORDER BY date_created DESC, id DESC
             {limit_sql}
         ''', params).fetchall()
@@ -14322,7 +14332,7 @@ def api_recon_summary_stats():
                 SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1 THEN 1 ELSE 0 END) as undelivered_orders,
                 COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
                                   THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) as shipping_loss
-            FROM orders
+            FROM {_phase1a_partner_table(partner_id)}
             WHERE source IN ({placeholders}) AND currency = ? {date_cond}
             GROUP BY source
             ORDER BY success_amount DESC
@@ -14478,7 +14488,7 @@ def api_recon_unmapped_products():
         # Pull line_items from this period's revenue orders only
         orders = conn.execute(f'''
             SELECT id, line_items, source, currency, warehouse_id, date_created
-            FROM orders
+            FROM {_phase1a_partner_table(partner_id)}
             WHERE source IN ({placeholders})
             AND currency = ?
             AND strftime('%Y-%m', date_created) = ?
@@ -14664,7 +14674,7 @@ def api_recon_dashboard_monthly_trend():
                 COALESCE(SUM(CASE WHEN {success_cond} THEN shipping_total ELSE 0 END), 0) AS ship,
                 COALESCE(SUM(CASE WHEN COALESCE(is_undelivered, 0) = 1
                                   THEN COALESCE(shipping_loss_amount, 0) ELSE 0 END), 0) AS loss
-            FROM orders
+            FROM {_phase1a_partner_table(partner_id)}
             WHERE source IN ({placeholders})
               AND currency = ?
               AND strftime('%Y-%m', date_created) BETWEEN ? AND ?
@@ -19665,6 +19675,11 @@ def ship_order():
     if not order:
         conn.close()
         return jsonify({'success': False, 'error': '订单不存在'}), 404
+
+    if sqlite3.is_postgres_backend() and not conn.execute(
+            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
+        conn.close()
+        return jsonify({'success': False, 'error': '捷克仓仅允许本地工具回填'}), 409
 
     # Defence in depth for stale browser tabs or direct API calls.  The legacy
     # partner must never ship an order containing one of the four WMS-managed

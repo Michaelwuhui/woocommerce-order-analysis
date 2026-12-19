@@ -1,0 +1,27 @@
+[Unit]
+Description=907-2 CZ02 verified dispatch reconciliation
+After=network-online.target
+ConditionPathExists=/etc/woo-cz02-1a/prefixes.csv
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+WorkingDirectory=/opt/woo-cz02-1a
+LoadCredential=database:/etc/woo-cz02-1a/database
+LoadCredential=salt:/etc/woo-cz02-1a/salt
+ExecStart=/opt/woo-cz02-1a/venv/bin/python -B -E -s /opt/woo-cz02-1a/sync.py --mapping /etc/woo-cz02-1a/prefixes.csv --credentials %d
+TimeoutStartSec=20min
+Restart=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+Nice=10
+MemoryMax=256M

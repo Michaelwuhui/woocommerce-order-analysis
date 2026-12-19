@@ -58,6 +58,9 @@ def begin_operation(
     if operation_type == 'ship_order':
         connection.execute('SELECT pg_advisory_xact_lock(?,hashtext(?))',
                            (SHIPMENT_LOCK_NAMESPACE, str(order_id)))
+        if hasattr(connection, '_raw') and not connection.execute(
+                'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
+            raise PermissionError('CZ02 read only')
     request_hash = canonical_hash(request_payload)
     key = make_idempotency_key(operation_type, order_id, request_payload)
     operation_id = str(uuid.uuid4())

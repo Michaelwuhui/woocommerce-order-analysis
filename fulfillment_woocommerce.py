@@ -496,6 +496,9 @@ def sync_shipment(conn, shipment_id: str) -> dict:
     ).fetchone()
     if not shipment_row:
         raise DomainError("包裹不存在", "shipment_not_found")
+    if hasattr(conn, '_raw') and not conn.execute(
+            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (shipment_row["order_id"],)).fetchone():
+        raise DomainError('CZ02 read only', 'completion_blocked')
     shipment = dict(shipment_row)
     order = conn.execute("SELECT * FROM orders WHERE id=?", (shipment["order_id"],)).fetchone()
     site = conn.execute("SELECT * FROM sites WHERE url=?", (order["source"],)).fetchone()
@@ -620,6 +623,9 @@ def sync_shipment(conn, shipment_id: str) -> dict:
 
 
 def complete_order(conn, order_id: str) -> dict:
+    if hasattr(conn, '_raw') and not conn.execute(
+            'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
+        raise DomainError('CZ02 read only', 'completion_blocked')
     allowed, reason = completion_guard(conn, order_id)
     if not allowed:
         raise DomainError(reason or "订单尚未满足完成条件", "completion_blocked")

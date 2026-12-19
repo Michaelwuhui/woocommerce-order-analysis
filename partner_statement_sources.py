@@ -423,6 +423,8 @@ def build_snapshot(conn, partner, year, month, mode, business, cost_lookup, *, d
         raise ValueError('对账期间无效')
     sites, start, end, scope_sql, scope_args = _scope(conn, partner, year, month, site_filter, manager_filter)
     site_index = {site['url']: site for site in sites}
+    if int(partner['id']) == 1 and hasattr(conn, '_raw'):
+        scope_sql += " AND o.id IN (SELECT id FROM phase1a_partner_orders)"
     orders = rows(conn, f'''SELECT o.id,o.number,o.source,o.status,o.payment_method,o.total,o.shipping_total,
         o.date_created,o.currency,o.warehouse_id,o.line_items,o.is_undelivered,o.is_problem_return,o.shipping_loss_amount
         FROM orders o WHERE {scope_sql} AND o.date_created>=? AND o.date_created<? ORDER BY o.date_created,o.id''', scope_args+[start,end])
