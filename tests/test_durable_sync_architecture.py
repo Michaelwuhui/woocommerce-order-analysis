@@ -319,7 +319,7 @@ def test_products_route_ends_read_transactions_before_cpu_aggregation():
 
     trend_query = products.index("trend_orders = conn.execute")
     trend_commit = products.index("conn.commit()", trend_query)
-    assert trend_commit < products.index("weekly_flavor_data = {}")
+    assert trend_commit < products.index("build_weekly_trends(", trend_query)
 
 
 def test_cutover_crontab_filter_is_exact_and_preserves_unrelated_jobs():

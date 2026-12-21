@@ -131,5 +131,5 @@ def test_report_ui_uses_cny_gmv_for_amount_and_aov():
     assert "key: 'total_amount', label: '订单金额'" not in template
     assert 'totalCNY += siteData[month].gmv_cny || 0;' in template
     assert 'grand.gmv_cny / grand.order_count' in template
-    assert "const REPORT_DATA_CACHE_VERSION = 'v7';" in template
-    assert "report_cache_version = 'v7'" in app_source
+    assert "const REPORT_DATA_CACHE_VERSION = 'v8';" in template
+    assert "report_cache_version = 'v8'" in app_source

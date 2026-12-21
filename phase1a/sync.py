@@ -45,6 +45,10 @@ def scan(conn, keys, window, extra, installed=True):
     lower = (start - dt.timedelta(days=3)).isoformat()
     seed = conn.execute(SEED, (lower, end.isoformat())).fetchall()
     refs = c.references(keys, seed) | set(extra)
+    # 在途包裹可能早于下单扫描窗口。仅追加已签批的单号，原有出库校验保持不变。
+    if installed and conn.execute("""SELECT has_table_privilege(
+            to_regclass('phase1a.cz02_in_transit'),'SELECT') AS allowed""").fetchone()['allowed']:
+        refs.update(row['reference'] for row in conn.execute('SELECT reference FROM phase1a.cz02_in_transit'))
     nums = sorted({c.split_ref(keys, r)[1] for r in refs})
     if len(refs) > 6000:
         raise ValueError('split into daily windows')

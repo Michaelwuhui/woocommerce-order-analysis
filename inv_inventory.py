@@ -386,8 +386,6 @@ def receive_po(pid):
     uid, uname = current_operator()
     conn = get_conn()
     try:
-        if _is_external_wms_warehouse(conn, wid):
-            return jsonify({'error': '该仓库库存由外部海外仓 API 实时同步，不支持手工调整。'}), 409
         if _table_exists(conn, 'inv_documents'):
             return jsonify({'error': '请使用“补货收货”提交实收并由另一位负责人审核；旧采购单仅保留查阅。'}), 409
         po = conn.execute('SELECT * FROM inv_purchase_orders WHERE id=?', (pid,)).fetchone()
@@ -402,6 +400,8 @@ def receive_po(pid):
             return jsonify({'error': '采购单无明细'}), 400
 
         wid = po['warehouse_id']
+        if _is_external_wms_warehouse(conn, wid):
+            return jsonify({'error': '该仓库库存由外部海外仓 API 实时同步，不支持手工调整。'}), 409
         received = []
         for it in items:
             qty = int(it['qty'])

@@ -1,0 +1,461 @@
+"""真实 Flask 路由、数据库角色、冲突与故障注入。"""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+import subprocess
+import time
+
+import psycopg
+import pytest
+from phase1a.core import BJ
+from phase1b import store
+from phase1b.import_local_uploaded import import_uploaded
+
+BASE = '/api/shipping/cz02/'
+
+
+def toggle(target, push, backfill):
+    subprocess.run(
+        [
+            'psql',
+            '-X',
+            '-q',
+            '-v',
+            'ON_ERROR_STOP=1',
+            '-v',
+            'site=' + target,
+            '-v',
+            'push=' + push,
+            '-v',
+            'backfill=' + backfill,
+            '-f',
+            Path(__file__).parents[1] / 'switches.sql',
+        ],
+        check=True,
+    )
+
+
+def test_switches_and_minimum_privileges(db):
+    def enabled():
+        return {
+            r['site_id']
+            for r in db.execute('SELECT * FROM phase1b.site_flags')
+            if r['web_push_enabled'] and r['auto_woo_backfill_enabled']
+        }
+
+    assert enabled() == {2, 16, 34, 39, 51, 71, 72}
+    toggle('4', 'on', 'keep')
+    assert 4 not in enabled()
+    toggle('all', 'on', 'on')
+    assert len(enabled()) == 18
+    db.execute(
+        'UPDATE phase1b.site_flags SET web_push_enabled=false,auto_woo_backfill_enabled=false '
+        'WHERE site_id NOT IN (2,16,34,39,51,71,72)'
+    )
+    with db.transaction():
+        db.execute('SET LOCAL ROLE woo_cz02_sync')
+        assert db.execute('SELECT count(id) n FROM public.sites').fetchone()['n'] == 18
+        for target in (
+            'SELECT consumer_secret FROM public.sites',
+            'SELECT * FROM public.sites',
+            'SELECT * FROM phase1b.woo_backfill_jobs',
+            'SELECT * FROM phase1b.submissions',
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+                db.execute(target)
+    with store.connect() as app:
+        for target in (
+            'UPDATE phase1b.site_flags SET web_push_enabled=false',
+            'INSERT INTO phase1b.woo_backfill_jobs DEFAULT VALUES',
+            'DELETE FROM phase1b.audit',
+        ):
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), app.transaction():
+                app.execute(target)
+
+
+def test_double_submission_and_adoption(db, client, queue, provider, seed):
+    oid = seed(1001, display=9001)
+    provider.insert('strefa9001', '620' + '1' * 21)
+    data, result = queue([oid], post=False)
+    assert provider.reads == [{'strefa1001', 'strefa9001'}]
+    assert result['rows'][0]['group'] == 'adopted_remote'
+
+    def send(_):
+        return client().post(BASE + 'submit', json=data)
+
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(send, range(2)))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    assert db.execute('SELECT count(*) n FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()['n'] == 1
+    row = db.execute('SELECT * FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+    assert (row['origin'], row['invoice_code'], row['remote_code'], row['status']) == (
+        'adopted_remote',
+        'strefa1001',
+        'strefa9001',
+        'submitted',
+    )
+    assert not provider.creates
+    assert client().get(BASE + 'batch/' + str(row['batch_id'])).get_json()['done'] == 1
+    assert client(16).get(BASE + 'batch/' + str(row['batch_id'])).status_code == 403
+    assert (
+        client()
+        .post('/api/shipping/ship', json=dict(order_id=oid, carrier_slug='inpost', tracking_number='5' * 24))
+        .status_code
+        == 409
+    )
+
+
+@pytest.mark.parametrize('uid', [10, 11, 18, 63, 64, 65, 16])
+def test_isolation(uid, db, client, provider, seed):
+    oid = seed(2000 + uid)
+    c = client(uid)
+    for action in ('preview', 'submit', 'retry', 'reread'):
+        r = c.post(BASE + action, json=dict(order_ids=[oid], order_id=oid))
+        assert r.status_code == 403 and oid.encode() not in r.data
+    assert c.get(BASE + 'batch/00000000-0000-0000-0000-000000000000').status_code == 403
+    assert not provider.reads and not provider.creates
+    page = c.get('/shipping')
+    orders = c.get('/api/shipping/pending')
+    assert page.status_code == 200 and orders.status_code == 200
+    if uid in (10, 11, 18):
+        assert b'cz02' not in orders.data.lower() and oid.encode() not in orders.data
+        assert b'shipping_cz02' not in page.data and '推捷克02仓'.encode() not in page.data
+        with db.transaction():
+            db.execute('SET LOCAL ROLE phase1a_reader')
+            db.execute("SELECT set_config('phase1a.uid',%s,true)", (str(uid),))
+            assert not db.execute('SELECT * FROM phase1a_history.orders WHERE id=%s', (oid,)).fetchall()
+            with pytest.raises(psycopg.errors.InsufficientPrivilege), db.transaction():
+                db.execute('SELECT * FROM phase1b.receipts')
+    assert not any(row.get('cz02') for row in orders.get_json() if row['id'] == oid)
+
+
+def test_scope_warning_stock_and_lockers(client, seed, queue, provider, db):
+    oid = seed(3010, minutes=115, locker='NEW999ZZ', amount='800')
+    other = seed(3011, buyer=3010)
+    _, result = queue([oid], post=False)
+    row = result['rows'][0]
+    assert row['group'] == 'needs_locker_fix'
+    fix = {oid: row['suggestions'][0]['code']}
+    data, result = queue([oid], replacements=fix, post=False)
+    assert len(result['rows'][0]['warnings']) == 3
+    assert queue([oid], replacements=fix, acknowledge=False).status_code == 409
+    assert client().post(BASE + 'submit', json=data | dict(reviewed=False)).status_code == 409
+    assert (
+        client()
+        .post(BASE + 'submit', json=data | dict(replacements={oid: 'CWI02M'}, payload_hash='伪造'))
+        .status_code
+        == 409
+    )
+    provider.insert('strefa3010', '7' * 24)
+    assert client().post(BASE + 'submit', json=data).status_code == 409
+    assert queue([oid], replacements=fix).status_code == 200
+    event = db.execute('SELECT * FROM phase1b.audit WHERE order_id=%s', (oid,)).fetchone()
+    assert (
+        event['operator_id'] == 2
+        and event['details']['original'] == 'NEW999ZZ'
+        and event['details']['replacement'] == fix[oid]
+    )
+    assert queue([other], post=False)[1]['rows'][0]['group'] == 'warning'
+    items = [seed(3012, sku='40K-BR', qty=2), seed(3013, sku='40K-BR', qty=2)]
+    assert all(r['group'] == 'blocked' for r in queue(items, post=False)[1]['rows'])
+    assert queue(items).status_code == 409
+    assert queue([items[0]], post=False)[1]['rows'][0]['group'] == 'ready'
+    data, _ = queue([other], post=False)
+    db.execute("UPDATE orders SET customer_note='已申请取消' WHERE id=%s", (other,))
+    assert client().post(BASE + 'submit', json=data).status_code == 409
+    db.execute("INSERT INTO phase1a.holds(order_id) VALUES(%s)", (other,))
+    assert queue([other]).status_code == 409
+    assert queue([seed(3014, site=4)], uid=42, post=False)[1]['rows'][0]['group'] == 'blocked'
+
+
+def test_batch_25_preview(client, provider, seed):
+    ids = [seed(3200 + i, display=13200 + i) for i in range(25)]
+    start = time.monotonic()
+    r = client().post(BASE + 'preview', json=dict(order_ids=ids))
+    elapsed = time.monotonic() - start
+    print('二十五笔预检秒数', round(elapsed, 4))
+    assert r.status_code == 200 and len(r.get_json()['rows']) == 25 and elapsed < 2
+    assert len(provider.reads) == 1 and len(provider.reads[0]) == 50
+    forbidden = seed(3250, site=16)
+    assert client().post(BASE + 'preview', json=dict(order_ids=[ids[0], forbidden])).status_code == 403
+    assert len(provider.reads) == 1
+
+
+def test_queue_crash_unknown_and_read_only(db, queue, provider, client, seed, run_worker):
+    oid = seed(3301, display=8301)
+    assert queue([oid]).status_code == 200
+    with store.connect() as busy:
+        busy.execute('SELECT pg_advisory_lock(9072,602)')
+        assert run_worker() is False and not provider.creates
+    provider.timeout = True
+    assert run_worker()
+    assert (
+        db.execute('SELECT status FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()['status']
+        == 'unknown_outcome'
+    )
+    assert not run_worker() and len(provider.creates) == 1
+    assert queue([oid]).status_code == 409
+    assert client(16).post(BASE + 'reread', json=dict(order_id=oid)).status_code == 403
+    assert client().post(BASE + 'reread', json=dict(order_id=oid)).status_code == 200
+    assert provider.reads[-1] == {'strefa3301'} and len(provider.creates) == 1
+    assert db.execute("SELECT status FROM orders WHERE id=%s", (oid,)).fetchone()['status'] == 'processing'
+    assert not db.execute("SELECT FROM phase1b.woo_backfill_jobs WHERE order_id=%s", (oid,)).fetchone()
+    assert queue([seed(3302)]).status_code == 200
+    db.execute("UPDATE phase1b.submissions SET status='submitting',submitting_at=now() WHERE order_id='2-3302'")
+    assert not run_worker() and len(provider.creates) == 1
+    assert (
+        db.execute("SELECT status FROM phase1b.submissions WHERE order_id='2-3302'").fetchone()['status']
+        == 'unknown_outcome'
+    )
+
+
+def test_queue_rechecks_and_paces(db, queue, provider, seed, run_worker):
+    ids = [seed(i) for i in (3401, 3402, 3403, 3404)]
+    assert queue(ids).status_code == 200
+    db.execute("UPDATE orders SET total=99 WHERE id='2-3401'")
+    provider.insert('strefa3402', '6' * 24)
+    for _ in ids:
+        assert run_worker()
+    assert [p['invoiceCode'] for p in provider.creates] == ['strefa3403', 'strefa3404']
+    sequence = provider.clock
+    sent = [stamp for action, stamp in sequence if action == '建单']
+    waits = [sequence[i + 1][1] - stamp for i, (action, stamp) in enumerate(sequence) if action == '建单']
+    print('实测建单间隔及回读等待', sent[1] - sent[0], waits)
+    assert sent[1] - sent[0] >= 4.2 and min(waits) >= 3
+    assert (
+        db.execute("SELECT status FROM phase1b.submissions WHERE order_id='2-3401'").fetchone()['status']
+        == 'blocked'
+    )
+    assert (
+        db.execute("SELECT origin FROM phase1b.submissions WHERE order_id='2-3402'").fetchone()['origin']
+        == 'adopted_remote'
+    )
+
+
+def test_import_window_and_idempotency(db, seed, provider, monkeypatch):
+    now = datetime.now(BJ)
+    rows = {}
+    for i, days in enumerate([0, 1, 15, 3, 13], start=3501):
+        seed(i, wh=None, minutes=15 * 1440)
+        ref = f'strefa{i}'
+        rows[ref] = dict(
+            domain='strefajednorazowek.com',
+            cust_order_no=ref,
+            wc_order_id=i,
+            uploaded_at=(now - timedelta(days=days)).replace(tzinfo=None).isoformat(),
+            wc_tracking_synced=i == 3504,
+        )
+        provider.insert(ref, str(i).zfill(24), status=60 if i == 3502 else 5)
+    with store.connect() as app:
+        counts = import_uploaded(app, rows, provider, now=now)
+        assert (
+            counts['可导入'] == 2 and counts['远端已出库需一期核对'] == 1 and counts['超过窗口或已出库回填'] == 2
+        )
+        assert import_uploaded(app, rows, provider, now=now, apply=True)['已导入'] == 2
+        assert import_uploaded(app, rows, provider, now=now, apply=True)['已在系统登记'] == 2
+    assert not provider.creates
+    assert (
+        db.execute("SELECT count(*) n FROM phase1b.submissions WHERE origin='imported_local'").fetchone()['n'] == 2
+    )
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / 'phase1a'))
+    from phase1a import sync
+
+    with db.transaction():
+        db.execute('SET LOCAL ROLE woo_cz02_sync')
+        window = (now.date() - timedelta(days=6), now.date())
+        keys = {r['prefix']: r['site_id'] for r in db.execute('SELECT * FROM phase1a.prefixes')}
+        refs, orders = sync.scan(db, keys, window, [])
+        assert {'strefa3501', 'strefa3505'} <= refs and 'strefa3503' not in refs
+        assert any(o['id'] == '2-3505' for o in orders)
+
+
+def test_monitor_when_push_disabled(seed, queue, provider, client, db):
+    oid = seed(3550, site=16)
+    provider.insert('vapegopl3550', '520' + '5' * 21)
+    assert queue([oid], uid=16).status_code == 200
+    toggle('16', 'off', 'keep')
+    try:
+        html = client(16).get('/shipping').get_data(as_text=True)
+        assert 'id="czBatch"' not in html and 'shipping_cz02.js' in html
+        data = client(16).get('/api/shipping/pending').get_json()
+        assert next(o['cz02']['status'] for o in data if o['id'] == oid) == 'submitted'
+    finally:
+        toggle('16', 'on', 'keep')
+
+
+def test_import_legacy_display_number_and_conflicts(seed, provider, db):
+    now = datetime.now(BJ)
+    oid = seed(3570, display=8570)
+    way = '520' + '1' * 21
+    item = dict(
+        domain='strefajednorazowek.com',
+        cust_order_no='strefa8570',
+        wc_order_id=3570,
+        uploaded_at=now.isoformat(),
+        tracking_number=way,
+    )
+    rows = {'strefa8570': item}
+    provider.insert('strefa8570', way)
+    with store.connect() as app:
+        conflict = rows | {'strefa3570': dict(item, cust_order_no='strefa3570')}
+        assert import_uploaded(app, conflict, provider, now=now, apply=True)['需核对'] == 2
+        wrong = {'strefa8570': dict(item, tracking_number='5' * 24)}
+        assert import_uploaded(app, wrong, provider, now=now, apply=True)['需核对'] == 1
+        assert import_uploaded(app, rows, provider, now=now, apply=True)['已导入'] == 1
+    row = db.execute(
+        'SELECT invoice_code,remote_code FROM phase1b.submissions WHERE order_id=%s', (oid,)
+    ).fetchone()
+    assert row == dict(invoice_code='strefa3570', remote_code='strefa8570') and not provider.creates
+
+
+def test_real_receipt_transaction_and_guards(seed, record, db):
+    oid = seed(3601)
+    way = '523' + '4' * 21
+    assert record(oid, way, '5') == 'unverified'
+    assert record(oid, way, confirmed='8' * 24) == 'unverified'
+    assert record(oid, way, raw='2026-12-19 11:00:00') == 'time_unverified'
+    assert record(oid, '123') == 'unverified'
+    assert not db.execute('SELECT FROM phase1b.woo_backfill_jobs WHERE order_id=%s', (oid,)).fetchone()
+    assert record(seed(3602, site=4), '1' * 24) == 'inserted'
+    assert not db.execute("SELECT FROM phase1b.woo_backfill_jobs WHERE order_id='4-3602'").fetchone()
+    with db.transaction(force_rollback=True):
+        assert record(oid, way, '') == 'inserted'
+        assert db.execute('SELECT FROM phase1b.woo_backfill_jobs WHERE order_id=%s', (oid,)).fetchone() is not None
+    assert not db.execute('SELECT FROM phase1a.receipts WHERE order_id=%s', (oid,)).fetchone()
+    assert record(oid, way) == 'inserted' and record(oid, way) == 'unchanged'
+    jobs = db.execute('SELECT * FROM phase1b.woo_backfill_jobs WHERE order_id=%s', (oid,)).fetchall()
+    assert len(jobs) == 1 and 'consumer_key' not in jobs[0] and jobs[0]['tracking_number'] == way
+    db.execute(
+        "UPDATE phase1b.woo_backfill_jobs SET next_attempt_at=now()+interval '1 day' WHERE order_id=%s", (oid,)
+    )
+
+
+def test_oms_planned_reference_is_not_a_receipt(seed, db, queue, client, provider, run_worker):
+    oid = seed(3701, wh=None)
+    db.execute(
+        """INSERT INTO oms_order_fulfillment_state(order_id,revision,aggregate_status)
+                  VALUES(%s,1,'allocated')""",
+        (oid,),
+    )
+    db.execute(
+        """INSERT INTO oms_fulfillments(id,order_id,warehouse_id,revision,status,provider,
+                  external_invoice_code,idempotency_key) VALUES('plan',%s,11,1,'ready_to_submit',
+                  'cz02_wms','OMS23701CZ02R1','plan')""",
+        (oid,),
+    )
+    rows = client().get('/api/shipping/pending').get_json()
+    assert next(row['cz02']['warehouse_id'] for row in rows if row['id'] == oid) == 11
+    data, preview = queue([oid], post=False)
+    assert preview['rows'][0]['invoice_code'] == 'strefa3701'
+
+    def send(_):
+        return client().post(BASE + 'submit', json=data).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(send, range(2))) == [200, 409]
+    provider.insert('strefa3701', '620' + '7' * 21)
+    assert run_worker() and not provider.creates
+    assert (
+        db.execute("SELECT origin FROM phase1b.submissions WHERE order_id=%s", (oid,)).fetchone()['origin']
+        == 'adopted_remote'
+    )
+
+
+def test_inventory_race_and_scope_revocation(seed, db, queue, provider, run_worker):
+    ids = [seed(3801, sku='40K-BR', qty=2), seed(3802, sku='40K-BR', qty=2)]
+    assert queue(ids[:1], uid=66).status_code == 200
+    assert queue(ids[1:]).status_code == 409
+    db.execute("DELETE FROM user_site_permissions WHERE user_id=66")
+    assert run_worker() and not provider.creates
+    assert (
+        db.execute("SELECT status FROM phase1b.submissions WHERE order_id=%s", (ids[0],)).fetchone()['status']
+        == 'blocked'
+    )
+    assert queue(ids[1:], post=False)[1]['rows'][0]['group'] == 'ready'
+
+
+def test_label_conflict_keeps_verified_receipt(seed, db, queue, provider, record):
+    first, second = seed(3901), seed(3902)
+    way = '520' + '6' * 21
+    provider.insert('strefa3901', way)
+    provider.insert('strefa3902', '620' + '4' * 21)
+    assert queue([first, second]).status_code == 200
+    with db.transaction(force_rollback=True):
+        assert record(second, way) == 'inserted'
+        assert (
+            db.execute('SELECT tracking FROM phase1a.receipts WHERE order_id=%s', (second,)).fetchone()['tracking']
+            == way
+        )
+        assert (
+            db.execute(
+                'SELECT tracking_number FROM phase1b.woo_backfill_jobs WHERE order_id=%s', (second,)
+            ).fetchone()['tracking_number']
+            == way
+        )
+        assert db.execute(
+            "SELECT 1 FROM phase1b.audit WHERE order_id=%s AND action LIKE '预分配单号冲突%%'", (second,)
+        ).fetchone()
+    assert not provider.creates
+
+
+def test_rejected_resubmittable_delayed_pickcode_and_www_import(seed, db, queue, provider, run_worker, monkeypatch):
+    from phase1b.import_local_uploaded import import_uploaded
+    from phase1b.transport import Rejected
+
+    oid = seed(3951)
+    assert queue([oid]).status_code == 200
+    orig_create = provider.create
+
+    def reject_once(payload):
+        raise Rejected('跨速达拒单：测试地址拒单')
+
+    monkeypatch.setattr(provider, 'create', reject_once)
+    assert run_worker()
+    sub = db.execute('SELECT status,submitting_at,message FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+    assert sub['status'] == 'blocked' and sub['submitting_at'] is None and '测试地址拒单' in sub['message']
+    monkeypatch.setattr(provider, 'create', orig_create)
+    # 修正后允许重新入队，且模拟首次 3s 尚未出 pickCode、二次 4s 回读拿到 24 位单号
+    assert queue([oid]).status_code == 200
+    calls = {'n': 0}
+    orig_lookup = provider.lookup
+
+    def slow_label(refs, deadline=None):
+        res = orig_lookup(refs, deadline=deadline)
+        if 'strefa3951' in res and calls['n'] == 0:
+            calls['n'] += 1
+            return {'strefa3951': dict(res['strefa3951'], pickCode='')}
+        return res
+
+    monkeypatch.setattr(provider, 'lookup', slow_label)
+    assert run_worker()
+    sub2 = db.execute('SELECT status,tracking_number FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+    assert sub2['status'] == 'submitted' and len(sub2['tracking_number']) == 24
+    monkeypatch.setattr(provider, 'lookup', orig_lookup)
+
+    # 验证 www.vapixo.pl 在账本写作 vapixo.pl 时可正常匹配导入
+    vapixo_oid = seed(9901, site=18, wh=None)
+    provider.insert('vapixo9901', '620' + '8' * 21)
+    now = datetime.now(BJ)
+    ledger = {
+        'vapixo9901': dict(
+            domain='vapixo.pl',
+            cust_order_no='vapixo9901',
+            wc_order_id=9901,
+            uploaded_at=now.isoformat(timespec='seconds'),
+            tracking_number='620' + '8' * 21,
+        )
+    }
+    counts = import_uploaded(db, ledger, provider, now=now, apply=True)
+    assert counts['已导入'] == 1
+    assert db.execute('SELECT status FROM phase1b.submissions WHERE order_id=%s', (vapixo_oid,)).fetchone()['status'] == 'submitted'
+
+    # 验证 Sequential Order Numbers 站点（如 hifancypl/merrymipl）：新单 number 与历史旧单 woo_id 相同但新单 woo_id 唯一时正常放行；若远端存在旧展示号仓单则拦截防误认领
+    seed(3126, site=39, display=2922, status='cancelled')
+    seq_oid = seed(3779, site=39, display=3126)
+    _, seq_prev = queue([seq_oid], uid=42, post=False)
+    assert seq_prev['rows'][0]['group'] == 'ready' and seq_prev['rows'][0]['invoice_code'] == 'hifancypl3779'
+    provider.insert('hifancypl3126', '620' + '9' * 21)
+    _, seq_prev_conflict = queue([seq_oid], uid=42, post=False)
+    assert seq_prev_conflict['rows'][0]['group'] == 'blocked' and '重叠' in seq_prev_conflict['rows'][0]['message'
+]

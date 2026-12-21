@@ -183,7 +183,7 @@ def test_get_customer_details_excludes_problem_return_from_success_and_spending(
     ns = {
         "_IDENTITY_SHARED_KEY_LIMIT": 4,
         "get_db_connection": connect,
-        "get_user_allowed_sources": lambda *_a: None,
+        "get_user_customer_info_sources": lambda *_a, **_kw: None,
         "current_user": SimpleNamespace(id=1, is_admin=lambda: True, is_viewer=lambda: False),
         "parse_json_field": lambda raw: json.loads(raw or "{}"),
         "get_cny_rate": lambda _cur, m: (1.8, m),

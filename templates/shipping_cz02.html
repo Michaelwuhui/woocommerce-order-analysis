@@ -1,0 +1,57 @@
+<div id="czBar" class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    {% if cz02_enabled == 'push' %}
+    <button type="button" class="btn btn-primary" id="czBatch" disabled>🚀 批量推送捷克 02 仓</button>
+    {% endif %}
+    <select id="czFilter" class="form-select bg-dark text-white border-secondary w-auto" aria-label="推仓状态">
+        <option value="">全部推仓状态</option>
+        <option value="new">未推仓</option>
+        <option value="waiting">已推捷克02仓 · 待出库</option>
+        <option value="issue">推仓异常或回填待核</option>
+    </select>
+    <span class="small text-white-50" id="czCount" aria-live="polite"></span>
+    <span id="czNotice" class="small text-warning" role="status"></span>
+</div>
+<dialog id="czDialog" aria-labelledby="czTitle">
+    <header><h5 class="mb-0" id="czTitle">捷克 02 仓防错预检</h5>
+        <button type="button" class="btn-close btn-close-white" id="czClose" aria-label="关闭"></button></header>
+    <div id="czBody" aria-live="polite"></div>
+    <footer>
+        <div class="text-warning small" role="alert" id="czError"></div>
+        <label id="czReview" class="small"><input type="checkbox" id="czReviewed">
+            已核对买家邮件，确认未要求撤单、改柜或延期发货</label>
+        <button type="button" id="czSubmit" class="btn btn-primary" disabled>确认推送跨速达</button>
+    </footer>
+</dialog>
+<style>
+    #czBar[hidden], #czDialog [hidden] { display:none !important }
+    #czDialog { color:#f3f6ff; background:#151d2c; border:1px solid #44536c; border-radius:16px;
+        width:min(760px,95vw); max-height:90dvh; margin:auto; inset:0; padding:0; overflow:hidden; color-scheme:dark; }
+    #czDialog[open] { display:flex; flex-direction:column; }
+    #czDialog::backdrop { background:rgba(4,9,18,.76); }
+    #czDialog header, #czDialog footer { padding:16px 20px; display:flex; align-items:center;
+        justify-content:space-between; gap:12px; flex-wrap:wrap; background:#202b40; }
+    #czError:not(:empty) { width:100%; }
+    #czError:empty { display:none; }
+    #czBody { overflow:auto; padding:6px 20px 18px; overscroll-behavior:contain; }
+    #czBody h6 { margin:18px 0 8px; color:#c9dcff; }
+    #czBody label { cursor:pointer; }
+    #czBody label:has(input) { display:flex; gap:6px; align-items:center; }
+    #czBody label input { flex-shrink:0; }
+    #czBody label b { white-space:nowrap; }
+    #czSubmit:disabled { opacity:.7; }
+    #czBody article { background:#202b3c; border-radius:8px; padding:12px; margin:6px 0;
+        font-size:14px; overflow-wrap:anywhere; }
+    #czBody article p { margin:6px 0 0; color:#cbd5e1; }
+    #czBody article select { max-width:100%; margin-block:10px 0; }
+    #czBody progress { display:block; width:100%; margin:16px 0; accent-color:#5aabff; }
+    #czDialog input, .cz-choice { width:18px; height:18px; accent-color:#60a5fa; vertical-align:middle; margin-right:6px; }
+    .cz-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:6px; max-width:245px; }
+    .cz-actions .badge { white-space:normal; line-height:1.5; text-align:left; }
+    .cz-copy { font:12px monospace; cursor:pointer; color:#9ecbff; border:0; padding:4px; background:#132946; border-radius:5px; }
+    @media(max-width:600px) {
+        #czDialog header, #czDialog footer, #czBody { padding:12px; }
+        #czSubmit, #czBatch, #czFilter { width:100% !important; }
+        #czDialog h5 { font-size:17px; }
+        .cz-actions { min-width:204px; }
+    }
+</style>

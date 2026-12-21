@@ -97,6 +97,7 @@ def contract(monkeypatch):
             'Fixture Owner','PL','history-mask',3,1,'2026-10-01','ok',NULL,'ok','ok');
         INSERT INTO sites VALUES(37,'https://other.example.invalid','other-key','other-secret',
             'Other Owner','CZ','other-mask',3,0,'2026-10-02','ok',NULL,'ok','ok');
+        ALTER TABLE sites ADD COLUMN umami_website_id TEXT;
         CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT,name TEXT,role TEXT,
             can_manage_products INTEGER,can_manage_own_products INTEGER,is_active INTEGER);
         INSERT INTO users VALUES(1,'admin','Fixture Owner','admin',1,0,1);
@@ -193,10 +194,14 @@ def contract(monkeypatch):
         return "offline-rendered"
 
     names = {"add_site", "delete_site", "settings", "admin_required", "_resolve_user_sites",
-             "_calc_partner_net_sales", "_on_hold_is_shipped_clause", "_revenue_status_cond"}
+             "_calc_partner_net_sales", "_on_hold_is_shipped_clause", "_revenue_status_cond",
+             "_phase1a_partner_table", "_default_cod_on_hold_is_shipped"}
     scope = _compile_functions({"app": app, "current_user": current_user,
         "get_db_connection": lambda: connection, "jsonify": jsonify, "request": request,
         "json": json, "sqlite3": SimpleNamespace(is_postgres_backend=lambda: False),
+        "DEFAULT_ON_HOLD_SHIPPED_COUNTRIES": frozenset({"PL", "CZ", "HU"}),
+        "_schedule_site_webhook_sync_async": lambda *_args: None,
+        "_sync_site_umami_after_save": lambda *_args, **_kw: (None, None),
         "redirect": redirect, "url_for": url_for, "render_template_string": render_template_string,
         "render_template": render_template, "_can_manage_all_settings": lambda user: True}, names)
     app.add_url_rule("/api/sites/<int:site_id>", view_func=scope["admin_required"](scope["delete_site"]), methods=["DELETE"])

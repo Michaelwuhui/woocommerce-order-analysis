@@ -301,11 +301,11 @@ def routes(db):
     user=SimpleNamespace(id=1,is_authenticated=True,get_accessible_partner_ids=lambda:None)
     ns={'app':app,'login_required':lambda f:f,'reconciliation_api_required':lambda f:f,
         'request':request,'jsonify':jsonify,'send_file':send_file,'json':json,'current_user':user,
-        'sqlite3':sqlite3,'datetime':__import__('datetime').datetime,
+        'sqlite3':SimpleNamespace(is_postgres_backend=lambda:False),'datetime':__import__('datetime').datetime,
         'get_db_connection':lambda:db,'_check_partner_access':lambda pid:pid==1,
         '_is_reconciliation_admin':lambda:True,'_enrich_statement_cny':lambda result,curr:result.update(effective_rate_cny=2),
         '_audit_log':lambda *args,**kwargs:None}
-    names={'api_get_statement','api_statement_source_detail','api_statement_source_versions','api_recon_orders',
+    names={'_phase1a_partner_table','api_get_statement','api_statement_source_detail','api_statement_source_versions','api_recon_orders',
            'api_get_statement_snapshot_orders','api_export_statement','api_update_statement','api_generate_statement'}
     tree=ast.parse((Path(__file__).resolve().parents[1]/'app.py').read_text(encoding='utf-8'))
     selected=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names]
@@ -399,6 +399,7 @@ def test_monthly_order_pages_are_complete_and_stable_when_timestamps_tie(db):
     db.execute("ALTER TABLE orders ADD COLUMN billing TEXT DEFAULT '{}'")
     app,ns=routes(db)
     ns.update(_lookup_partner_rate=lambda *a:(2,'2026-09'),_build_dated_cost_index=lambda **k:{},
+              _load_warehouse_routing=lambda conn:{},_resolve_order_warehouses=lambda route,country,wid,*a:[wid],
               parse_json_field=lambda value:json.loads(value or '{}'),normalize_raw_name=lambda value:value,
               _resolve_product_to_brand=lambda *a,**k:(None,None,None,None))
     seen=[]

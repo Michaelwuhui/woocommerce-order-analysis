@@ -1,0 +1,31 @@
+[Unit]
+Description=捷克 02 仓串行推仓与出库回填
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/www/wwwroot/woo-analysis
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/woo-analysis/woo-analysis.env
+LoadCredential=cz02-salt:/etc/woo-cz02-1a/salt
+ExecStart=/www/wwwroot/woo-analysis/venv/bin/python -B -m phase1b.worker
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=180s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

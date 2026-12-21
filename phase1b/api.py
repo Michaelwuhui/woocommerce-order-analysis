@@ -1,0 +1,114 @@
+"""捷克仓发货入口，所有动作均以登录账号和数据库当前授权为准。"""
+
+from functools import wraps
+import re
+from time import monotonic
+from uuid import UUID
+
+from flask import Blueprint, current_app, jsonify, request
+from flask_login import current_user
+import psycopg
+
+from legacy_partner_scope import is_frozen_legacy_partner_user
+from . import service, store
+from .rules import Blocked, require
+from .transport import Provider, Unavailable
+
+bp = Blueprint('cz02', __name__, url_prefix='/api/shipping/cz02')
+
+
+def protect(action):
+    @wraps(action)
+    def call(**kwargs):
+        if (
+            not current_user.is_authenticated
+            or is_frozen_legacy_partner_user(current_user)
+            or not current_user.can_edit()
+            or not current_user.can_ship()
+        ):
+            return jsonify(error='无权操作捷克仓订单'), 403
+        start = monotonic()
+        try:
+            data = {}
+            if request.method == 'POST':
+                data = request.get_json(silent=True)
+                require(isinstance(data, dict), '请提交有效的订单信息')
+            with store.connect() as db:
+                db.execute("SET LOCAL lock_timeout='700ms'")
+                if action.__name__ == 'preview':
+                    db.execute("SET LOCAL statement_timeout='1200ms'")
+                result = action(db, int(current_user.id), data, start, **kwargs)
+            return jsonify(result)
+        except store.Denied:
+            return jsonify(error='无权操作捷克仓订单'), 403
+        except Blocked as exc:
+            return jsonify(error=str(exc)), 409
+        except Unavailable as exc:
+            return jsonify(error=str(exc)), 503
+        except (psycopg.errors.UniqueViolation, psycopg.errors.LockNotAvailable):
+            return jsonify(error='订单正在处理或已锁定，请刷新后核对'), 409
+        except psycopg.Error:
+            return jsonify(error='推仓服务暂不可用，请刷新并核对队列'), 503
+
+    return call
+
+
+def selection(data):
+    ids, fixes = data.get('order_ids'), data.get('replacements', {})
+    require(
+        isinstance(ids, list)
+        and 1 <= len(ids) <= 150
+        and all(isinstance(i, str) and re.fullmatch(r'[1-9][0-9]{0,18}-[1-9][0-9]{0,18}', i) for i in ids)
+        and len(set(ids)) == len(ids),
+        '请勾选 1 至 150 笔不同的有效订单',
+    )
+    require(
+        isinstance(fixes, dict)
+        and fixes.keys() <= set(ids)
+        and all(isinstance(s, str) and re.fullmatch('[A-Z0-9-]{2,32}', s) for s in fixes.values()),
+        '替换柜号格式错误',
+    )
+    return ids, fixes
+
+
+def secret():
+    key = current_app.secret_key
+    return key.encode() if isinstance(key, str) else key
+
+
+@bp.post('/preview')
+@protect
+def preview(db, uid, data, start):
+    ids, fixes = selection(data)
+    return service.prepare(db, uid, ids, fixes, Provider(), secret(), deadline=start + 1.8)[0]
+
+
+@bp.post('/submit')
+@protect
+def submit(db, uid, data, start):
+    ids, fixes = selection(data)
+    return service.enqueue(db, uid, ids, fixes, Provider(), secret(), data)
+
+
+@bp.get('/batch/<batch_id>')
+@protect
+def batch(db, uid, data, start, batch_id):
+    try:
+        key = UUID(batch_id)
+    except ValueError:
+        raise store.Denied() from None
+    return service.progress(db, uid, key)
+
+
+@bp.post('/reread')
+@protect
+def reread(db, uid, data, start):
+    ids, _ = selection(dict(order_ids=[data.get('order_id')]))
+    return service.reread(db, uid, ids[0], Provider())
+
+
+@bp.post('/retry')
+@protect
+def retry(db, uid, data, start):
+    ids, _ = selection(dict(order_ids=[data.get('order_id')]))
+    return service.retry(db, uid, ids[0], data.get('checked'))

@@ -17,7 +17,7 @@ def _load_date_helpers_and_orders(db_path):
     """从 app.py 加载真实的日期解析辅助函数与 orders 视图函数。"""
     source = (ROOT / "app.py").read_text(encoding="utf-8")
     tree = ast.parse(source)
-    target_names = {"_quick_date_bounds", "_resolve_date_filter_params", "orders"}
+    target_names = {"_quick_date_bounds", "_resolve_date_filter_params", "_can_view_customer_source", "orders"}
     nodes = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in target_names:
@@ -40,6 +40,7 @@ def _load_date_helpers_and_orders(db_path):
     namespace = {
         "get_db_connection": connect,
         "get_user_allowed_sources": lambda *_args: None,
+        "get_user_customer_info_sources": lambda *_args, **_kw: None,
         "current_user": SimpleNamespace(
             id=1,
             is_admin=lambda: True,

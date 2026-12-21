@@ -102,6 +102,9 @@ login_manager.init_app(app)
 login_manager.login_view = 'login'
 login_manager.login_message = '请先登录以访问此页面'
 
+from phase1b.api import bp as cz02_shipping_bp
+app.register_blueprint(cz02_shipping_bp)
+
 # Database configuration. db_backend routes this legacy path to the bounded
 # PostgreSQL pool when WOO_DB_BACKEND=postgres.
 DB_FILE = os.getenv("WOO_SQLITE_PATH", "woocommerce_orders.db")
@@ -17829,7 +17832,9 @@ def shipping():
     }
 
     conn.close()
+    from phase1b.store import list_states
     return render_template('shipping.html', carriers=carriers, managers=managers, sites=sites,
+                           cz02_enabled=list_states(current_user),
                            all_countries=all_countries, is_super_admin=(current_user.username == 'admin'),
                            has_au_access=_has_au_access(), auto_confirm_enabled=auto_confirm_enabled,
                            auto_confirm_stats=auto_confirm_stats,
@@ -18556,12 +18561,17 @@ def get_pending_orders():
             'label': '需处理', 'reason': '缺少原发货操作记录，请管理员核对原运单', 'retry_allowed': False,
         }
 
+    # 一期发货日志会让订单离开待发货。仍需回填或告警的订单只对有发货权限的负责人保留。
+    from phase1b.store import list_states
+    cz02_states = list_states(current_user, order_ids)
     # A full parcel is not a partial shipment merely because WooCommerce later
     # drifted back to processing.  Returned/delivered outcomes also leave the
     # ordinary shipping queue.  Pending-sync rows remain visible for retry.
     orders = [
         order for order in orders
-        if is_pending_shipping_candidate(
+        if cz02_states.get(order['id'], {}).get('job') in (
+            'pending', 'running', 'backfill_failed', 'skipped_terminal_status'
+        ) or is_pending_shipping_candidate(
             order,
             shipping_state_rows_map.get(order['id'], []),
             fulfillment_statuses_map.get(order['id']),
@@ -18687,6 +18697,7 @@ def get_pending_orders():
             'customer_note': order['customer_note'] or '',
             'warehouse_id': order['warehouse_id'],
             'warehouse_name': order['warehouse_name'] or '',
+            **({'cz02': cz02_states[order['id']]} if order['id'] in cz02_states else {}),
             'fulfillment_warehouses': sorted(fulfillment_warehouses_map.get(order['id'], set())),
             'fulfillment_status': fulfillment_state_map.get(order['id'], {}).get('aggregate_status'),
             'has_shortage': bool(fulfillment_state_map.get(order['id'], {}).get('has_shortage')),
@@ -19005,6 +19016,16 @@ def get_shipped_orders():
     '''
     conditions = ["o.status IN ('on-hold', 'shipped', 'partial-shipped')"]
     params = []
+
+    # 在线已付单完成回填后保留源站的完成状态，仅将已核实的本仓包裹补入已发货分页。
+    from phase1b.store import list_states
+    if list_states(current_user):
+        conditions[0] = """(o.status IN ('on-hold','shipped','partial-shipped') OR (
+            o.status='completed' AND o.warehouse_id=11 AND EXISTS (
+                SELECT 1 FROM phase1b.woo_backfill_jobs j JOIN phase1b.receipts r
+                ON r.order_id=j.order_id AND r.tracking=j.tracking_number AND r.source=o.source
+                WHERE j.order_id=o.id AND j.site_id=s.id AND j.woo_id=o.woo_id
+                  AND j.status IN ('synced','already_synced'))))"""
 
     allowed_sources = get_user_customer_info_sources(current_user, conn=conn)
     if allowed_sources is not None:
@@ -19679,7 +19700,7 @@ def ship_order():
     if sqlite3.is_postgres_backend() and not conn.execute(
             'SELECT 1 FROM phase1a_partner_orders WHERE id=?', (order_id,)).fetchone():
         conn.close()
-        return jsonify({'success': False, 'error': '捷克仓仅允许本地工具回填'}), 409
+        return jsonify({'success': False, 'error': '请在待发货页使用捷克 02 仓专用推仓入口，实际出库后由系统回填，禁止手工发货'}), 409
 
     # Defence in depth for stale browser tabs or direct API calls.  The legacy
     # partner must never ship an order containing one of the four WMS-managed

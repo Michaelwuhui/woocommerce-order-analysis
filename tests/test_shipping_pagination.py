@@ -132,7 +132,7 @@ def _load_shipped_endpoint(db_path, allowed_sources):
     endpoint_node.decorator_list = []
     namespace = {
         "get_db_connection": connect,
-        "get_user_allowed_sources": lambda *_args: allowed_sources,
+        "get_user_customer_info_sources": lambda *_args, **_kw: allowed_sources,
         "current_user": SimpleNamespace(
             id=1,
             is_admin=lambda: True,

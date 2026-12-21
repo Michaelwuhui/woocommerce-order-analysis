@@ -62,6 +62,7 @@ def pending(tmp_path):
         'get_big_order_thresholds': lambda conn: (0, 0),
         'get_big_order_native_amount_threshold': lambda *args: 0,
         'evaluate_big_order': lambda *args, **kwargs: (False, []),
+        'get_user_customer_info_sources': lambda user, conn=None: namespace['get_user_allowed_sources'](user.id),
         'get_user_allowed_sources': lambda *args: None,
         '_manual_partner_only_warehouse_scope': lambda *args: False,
         'parse_json_field': lambda value: json.loads(value) if value else {},

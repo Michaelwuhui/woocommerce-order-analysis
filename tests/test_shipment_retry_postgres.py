@@ -41,7 +41,8 @@ def case(monkeypatch):
     c.execute("INSERT INTO sites(id,url,consumer_key,consumer_secret,country) "
               "VALUES (20,'https://shipping-test.invalid','synthetic-key','synthetic-secret','PL') "
               "ON CONFLICT(id) DO NOTHING")
-    for uid, role, ship in [(10, 'admin', True), (11, 'user', True), (12, 'user', False)]:
+    # 旧仓账号始终冻结，使用独立的内部管理员及无站点权限的发货员。
+    for uid, role, ship in [(99110, 'admin', True), (99111, 'user', True), (12, 'user', False)]:
         c.execute("INSERT INTO users(id,username,password_hash,name,role,can_ship) "
                   "VALUES (?,?,'unusable','Shipping retry test',?,?) ON CONFLICT(id) DO NOTHING",
                   (uid, f'ship-retry-test-{uid}', role, ship))
@@ -83,7 +84,7 @@ def case(monkeypatch):
     monkeypatch.setattr(requests, 'put', lambda *a, **k: pytest.fail('unexpected PUT'))
     payload = {'order_id': oid, 'tracking_number': f'TRACK-{woo_id}', 'carrier_slug': 'dpd', 'send_email': False}
 
-    def submit(changes=None, uid='10'):
+    def submit(changes=None, uid='99110'):
         client = m.app.test_client()
         with client.session_transaction() as session:
             session['_user_id'] = uid; session['_fresh'] = True
@@ -170,7 +171,7 @@ def test_preflight_failure_does_not_send_a_new_shipment(case, change):
 
 
 def test_country_and_shipping_permissions_still_apply(case):
-    assert case['submit'](uid='11').status_code == 403
+    assert case['submit'](uid='99111').status_code == 403
     assert case['submit'](uid='12').status_code == 403
     assert case['state']['writes'] == 0
 

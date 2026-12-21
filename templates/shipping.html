@@ -191,6 +191,7 @@
     <div class="tab-content">
         <!-- Pending Orders Tab -->
         <div class="tab-pane fade show active" id="pendingTab">
+            {% if cz02_enabled %}{% include 'shipping_cz02.html' %}{% endif %}
             <div class="card data-card">
                 <div class="card-body p-0">
                     <div class="table-responsive">
@@ -716,6 +717,7 @@
 
     <script src="{{ url_for('static', filename='js/shipping_product_filter_compact1.js') }}"></script>
     <script src="{{ url_for('static', filename='js/shipping_list_view.js') }}"></script>
+    {% if cz02_enabled %}<script src="{{ url_for('static', filename='js/shipping_cz02.js') }}"></script>{% endif %}
     <script>
         // Shipping EDIT permission. View-only users (can_view_shipping) see all
         // lists/tracking/查物流/print/export but no action controls. Every action
@@ -1300,6 +1302,7 @@
         }
 
         function renderPendingOrders(orders, requestedPage = 1) {
+            if (typeof Cz02 !== 'undefined') orders = Cz02.filter(orders);
             const productInput = document.getElementById('pendingProductFilter');
             const productOptions = ShippingProductFilter.productOptions(orders);
             pendingProductChoices = productOptions;
@@ -1332,9 +1335,11 @@
                     ? ' style="background-color: rgba(245,158,11,0.12);"'
                     : (o.is_big_order ? ' style="background-color: rgba(220,53,69,0.1);"' : '');
             const riskBadge = renderRiskBadge(o.customer_risk, { compact: true });
+            const warehousePanel = typeof Cz02 !== 'undefined' ? Cz02.row(o) : '';
             return `
-        <tr data-editsrc="${o.source || ''}"${rowStyle}>
+        <tr data-editsrc="${o.source || ''}"${rowStyle}${warehousePanel ? ' class="cz02-order"' : ''}>
             <td class="ps-3">
+                ${warehousePanel}
                 <div class="fw-bold"><a href="javascript:void(0)" onclick="showOrderDetail('${o.id}')" class="text-info text-decoration-none">#${o.number}</a>${o.high_risk_postcode ? ` <span class="badge bg-danger border border-light" title="该邮编地区曾发生拒收退回后包裹内产品丢失"><i class="bi bi-shield-fill-exclamation me-1"></i>高危邮编 ${o.high_risk_postcode}</span>` : ''}${o.is_big_order ? ` <span class="badge bg-danger" title="${(o.big_order_reasons || []).join(' · ')}"><i class="bi bi-exclamation-triangle-fill me-1"></i>大单</span>` : ''}${o.shipment_sync_pending ? ` <span class="badge bg-warning text-dark"><i class="bi bi-cloud-slash me-1"></i>同步${shipEscape(o.pending_shipment && o.pending_shipment.reconciliation ? o.pending_shipment.reconciliation.label : '待核验')}</span>` : (o.parcels_shipped ? ` <span class="badge bg-warning text-dark" title="已发 ${o.parcels_shipped} 个包裹，等待发完剩余批次"><i class="bi bi-boxes me-1"></i>分批中·已发${o.parcels_shipped}</span>` : '')}${o.has_shortage ? ' <span class="badge bg-danger"><i class="bi bi-exclamation-octagon-fill me-1"></i>缺货</span>' : ''}${o.manual_review ? ` <span class="badge bg-danger" title="${o.manual_reason || ''}">人工处理</span>` : ''}</div>
                 <small class="text-muted">${o.manager ? '<span class="badge bg-info bg-opacity-25 text-info me-1">' + o.manager + '</span>' : ''}${o.source}</small>
                 ${o.fulfillment_warehouses && o.fulfillment_warehouses.length ? `<small class="d-block text-warning"><i class="bi bi-boxes me-1"></i>${o.fulfillment_warehouses.join(' + ')}</small>` : ''}
@@ -1428,7 +1433,7 @@
                 <a href="javascript:void(0)" class="text-info me-3 text-decoration-none" onclick="printLabel('${o.id}')" title="打印">
                     <i class="bi bi-printer"></i>
                 </a>
-                <button class="ship-action btn btn-sm ${o.fulfillment_status || o.parcels_shipped || o.shipment_sync_pending ? 'btn-warning' : 'btn-primary'} px-3" onclick='openShipModal("${o.id}", ${JSON.stringify(o.number)}, ${JSON.stringify(o.customer_name)}, ${JSON.stringify(o.customer_address || "")}, ${JSON.stringify(o.source_url || o.source || "")}, ${o.is_big_order ? 'true' : 'false'}, ${JSON.stringify((o.big_order_reasons || []).join(" · "))}, ${JSON.stringify(o.warehouse_name || "")}, ${JSON.stringify(o.customer_risk || null)}, ${JSON.stringify(o.parcels || [])}, ${JSON.stringify(encodeURIComponent(JSON.stringify(o.products || [])))}, ${JSON.stringify(o.fulfillment_status || "")}, ${JSON.stringify(o.pending_shipment || null)}, ${JSON.stringify(o.high_risk_postcode || "")})'><i class="bi bi-truck me-1"></i>${o.fulfillment_status ? '发货' : (o.shipment_sync_pending ? (o.pending_shipment && o.pending_shipment.reconciliation && !o.pending_shipment.reconciliation.retry_allowed ? '查看对账' : '重试同步') : (o.parcels_shipped ? '继续发货' : '发货'))}</button>
+                <button ${o.cz02 ? 'disabled' : ''} class="ship-action btn btn-sm ${o.fulfillment_status || o.parcels_shipped || o.shipment_sync_pending ? 'btn-warning' : 'btn-primary'} px-3" onclick='openShipModal("${o.id}", ${JSON.stringify(o.number)}, ${JSON.stringify(o.customer_name)}, ${JSON.stringify(o.customer_address || "")}, ${JSON.stringify(o.source_url || o.source || "")}, ${o.is_big_order ? 'true' : 'false'}, ${JSON.stringify((o.big_order_reasons || []).join(" · "))}, ${JSON.stringify(o.warehouse_name || "")}, ${JSON.stringify(o.customer_risk || null)}, ${JSON.stringify(o.parcels || [])}, ${JSON.stringify(encodeURIComponent(JSON.stringify(o.products || [])))}, ${JSON.stringify(o.fulfillment_status || "")}, ${JSON.stringify(o.pending_shipment || null)}, ${JSON.stringify(o.high_risk_postcode || "")})'><i class="bi bi-truck me-1"></i>${o.fulfillment_status ? '发货' : (o.shipment_sync_pending ? (o.pending_shipment && o.pending_shipment.reconciliation && !o.pending_shipment.reconciliation.retry_allowed ? '查看对账' : '重试同步') : (o.parcels_shipped ? '继续发货' : '发货'))}</button>
             </td>
         </tr>
     `;
@@ -1491,6 +1496,7 @@
 
             // Only request and render the visible tab.
             if (activeTab === '#pendingTab') {
+                if (typeof Cz02 !== 'undefined') Cz02.reset(country);
                 document.getElementById('pendingPagination').classList.add('d-none');
                 document.getElementById('pendingOrdersBody').innerHTML = '<tr><td colspan="9" class="text-center py-4 text-muted">加载中...</td></tr>';
                 return fetch(`/api/shipping/pending?${params.toString()}`, requestOptions)
