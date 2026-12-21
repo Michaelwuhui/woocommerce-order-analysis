@@ -198,7 +198,7 @@ def main():
         if stock_summary is not None:
             payload['stock'] = stock_summary
         print(json.dumps(payload))
-        if args.apply and any(k not in {'inserted','unchanged','not_outbound','no_invoice','outside_day'} for k in results):
+        if args.apply and any(k not in {'inserted','unchanged','not_outbound','no_invoice','outside_day','owned_elsewhere'} for k in results):
             return 2
     return 0
 
