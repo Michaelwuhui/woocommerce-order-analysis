@@ -112,3 +112,31 @@ def reread(db, uid, data, start):
 def retry(db, uid, data, start):
     ids, _ = selection(dict(order_ids=[data.get('order_id')]))
     return service.retry(db, uid, ids[0], data.get('checked'))
+
+
+@bp.post('/site-config')
+def site_config():
+    if (
+        not current_user.is_authenticated
+        or is_frozen_legacy_partner_user(current_user)
+        or not current_user.is_admin()
+    ):
+        return jsonify(error='无权配置捷克 02 仓站点'), 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('site_id'), int):
+        return jsonify(error='请提供有效的站点编号与配置参数'), 400
+    try:
+        res = store.apply_site_config(
+            int(current_user.id),
+            int(data['site_id']),
+            data.get('prefix', ''),
+            store._as_bool(data.get('web_push_enabled')),
+            store._as_bool(data.get('auto_woo_backfill_enabled')),
+        )
+        return jsonify(success=True, cz02=res)
+    except store.Denied:
+        return jsonify(error='无权配置捷克 02 仓站点'), 403
+    except Blocked as exc:
+        return jsonify(error=str(exc)), 409
+    except psycopg.Error:
+        return jsonify(error='数据库繁忙，请稍后重试'), 503

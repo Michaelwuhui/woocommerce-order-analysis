@@ -12,6 +12,7 @@ BEGIN
  THEN RAISE EXCEPTION '模式归属不符，停止回滚'; END IF;
  DROP TRIGGER IF EXISTS phase1b_after_receipt ON phase1a.receipts;
  DROP VIEW IF EXISTS phase1a.cz02_in_transit;
+ REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA phase1b FROM woo_analysis_app;
  REVOKE ALL ON SCHEMA phase1b FROM woo_analysis_app;
  ALTER SCHEMA phase1b RENAME TO phase1b_disabled;
 END $$;

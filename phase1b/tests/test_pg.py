@@ -459,3 +459,91 @@ def test_rejected_resubmittable_delayed_pickcode_and_www_import(seed, db, queue,
     _, seq_prev_conflict = queue([seq_oid], uid=42, post=False)
     assert seq_prev_conflict['rows'][0]['group'] == 'blocked' and '重叠' in seq_prev_conflict['rows'][0]['message'
 ]
+
+
+def test_self_service_site_onboarding_and_db_prefixes(db, client, seed, queue):
+    # 提升 uid=42 为系统设置管理员（can_manage_users）以完整测试 /settings 与 /api/sites 自助接入
+    db.execute('ALTER TABLE public.users ADD COLUMN IF NOT EXISTS can_manage_users boolean DEFAULT false')
+    db.execute('UPDATE public.users SET can_manage_users=true WHERE id=42')
+    admin_c = client(42)
+
+    # 1. 前缀数字后缀冲突拦截（merrymipl2 与 merrymipl 冲突）且不得脏写 sites 表
+    bad_res = admin_c.post(
+        '/api/sites',
+        json=dict(
+            url='https://merrymipl.pl',
+            consumer_key='ck_test_new',
+            consumer_secret='cs_test_new',
+            manager='负责人2',
+            country='PL',
+            sync_to_umami=False,
+            cz02_prefix='merrymipl2',
+            cz02_web_push=True,
+            cz02_auto_backfill=True,
+        ),
+    )
+    assert bad_res.status_code == 409 and '冲突' in bad_res.get_json()['error']
+    assert not db.execute("SELECT 1 FROM public.sites WHERE url='https://merrymipl.pl'").fetchone()
+
+    # 2. 使用纯字母不撞车前缀 merrymiplpl 一键创建新站并自动开启双开关（无需先点 API 测试即 ready=True）
+    ok_res = admin_c.post(
+        '/api/sites',
+        json=dict(
+            url='https://merrymipl.pl',
+            consumer_key='ck_test_new',
+            consumer_secret='cs_test_new',
+            manager='负责人2',
+            country='PL',
+            sync_to_umami=False,
+            cz02_prefix='merrymiplpl',
+            cz02_web_push=True,
+            cz02_auto_backfill=True,
+        ),
+    )
+    assert ok_res.status_code == 200, ok_res.get_json()
+    new_sid = ok_res.get_json()['id']
+    cfg = db.execute('SELECT * FROM phase1b.sites WHERE site_id=%s', (new_sid,)).fetchone()
+    assert cfg and cfg['prefix'] == 'merrymiplpl' and cfg['ready'] and cfg['web_push_enabled'] and cfg['auto_woo_backfill_enabled']
+
+    # 3. 验证 /settings 页面渲染了新站捷克02仓徽章，且新站新订单立即可预检推仓
+    settings_html = admin_c.get('/settings').get_data(as_text=True)
+    assert '📦 捷克02仓 · merrymiplpl' in settings_html
+    new_oid = seed(7701, site=new_sid)
+    _, prev = queue([new_oid], uid=2, post=False)
+    assert prev['rows'][0]['group'] == 'ready' and prev['rows'][0]['invoice_code'] == 'merrymiplpl7701'
+
+    # 4. 已绑定站点禁止篡改前缀，但允许在编辑站点时切换开关
+    tamper = admin_c.put(
+        f'/api/sites/{new_sid}',
+        json=dict(
+            url='https://merrymipl.pl',
+            consumer_key='ck_test_new',
+            consumer_secret='cs_test_new',
+            manager='负责人2',
+            country='PL',
+            cz02_prefix='otherprefix',
+            cz02_web_push=True,
+            cz02_auto_backfill=True,
+        ),
+    )
+    assert tamper.status_code == 409 and '禁止修改前缀' in tamper.get_json()['error']
+
+    pause_res = admin_c.post(
+        '/api/shipping/cz02/site-config',
+        json=dict(site_id=new_sid, prefix='merrymiplpl', web_push_enabled=False, auto_woo_backfill_enabled=True),
+    )
+    assert pause_res.status_code == 200
+    cfg2 = db.execute('SELECT * FROM phase1b.sites WHERE site_id=%s', (new_sid,)).fetchone()
+    assert not cfg2['web_push_enabled'] and cfg2['auto_woo_backfill_enabled']
+
+    # 5. 冻结旧仓账号 10/11/18 与非管理员 63 调用站点配置接口一律 403，且应用角色无裸删改 phase1a.prefixes 权限
+    for forbidden_uid in (10, 11, 18, 63):
+        assert (
+            client(forbidden_uid)
+            .post('/api/shipping/cz02/site-config', json=dict(site_id=new_sid, web_push_enabled=True))
+            .status_code
+            == 403
+        )
+    with store.connect() as app_db:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), app_db.transaction():
+            app_db.execute("DELETE FROM phase1a.prefixes WHERE prefix='merrymiplpl'")

@@ -7667,6 +7667,7 @@ def settings():
             masters_lookup={},
             site_sync_only=True,
             postgres_sync=sqlite3.is_postgres_backend(),
+            cz02_site_configs={},
             # The global edit-scope context may include grants unrelated to
             # the stricter manager-owned sync scope.  Never embed those other
             # site URLs in this reduced settings page.
@@ -7723,6 +7724,7 @@ def settings():
         }
 
     conn.close()
+    from phase1b.store import list_site_configs
     return render_template('settings.html',
                           sites=sites,
                           sync_site_health=site_health,
@@ -7733,7 +7735,8 @@ def settings():
                           product_masters=product_masters_list,
                           masters_lookup=masters_lookup,
                           site_sync_only=False,
-                          postgres_sync=sqlite3.is_postgres_backend())
+                          postgres_sync=sqlite3.is_postgres_backend(),
+                          cz02_site_configs=list_site_configs(current_user))
 
 
 @app.route('/api/exchange-rates', methods=['GET', 'POST'])
@@ -9483,6 +9486,8 @@ def add_site():
         url = url[:-1]
 
     conn = get_db_connection()
+    from phase1b.rules import Blocked as Cz02Blocked
+    from phase1b.store import Denied as Cz02Denied, apply_site_config, precheck_site_config
     try:
         existing = conn.execute(
             'SELECT * FROM sites WHERE LOWER(RTRIM(url, \'/\')) = LOWER(?)', (url,)
@@ -9500,6 +9505,7 @@ def add_site():
                 existing['cod_on_hold_is_shipped'] if existing['cod_on_hold_is_shipped'] is not None
                 else (_default_cod_on_hold_is_shipped(final_country) if final_country else None)
             )
+            cz02_plan = precheck_site_config(current_user, existing['id'], final_country, url, ck, cs, data)
             conn.execute('''UPDATE sites SET consumer_key = ?, consumer_secret = ?,
                 manager = ?, mask_id = ?, umami_website_id = ?, country = ?, product_master_id = ?,
                 cod_on_hold_is_shipped = ?,
@@ -9508,11 +9514,13 @@ def add_site():
             from order_notification_service import write_site_watermark
             write_site_watermark(conn, existing['id'], url, reason="site_restored", not_before=True)
             conn.commit()
+            cz02_res = apply_site_config(int(current_user.id), existing['id'], *cz02_plan) if cz02_plan else None
             _schedule_site_webhook_sync_async(existing['id'])
             um_res, um_warn = _sync_site_umami_after_save(
                 conn, existing['id'], url, final_mgr, final_country, final_umami, provision=sync_to_umami
             )
-            return jsonify({'success': True, 'id': existing['id'], 'restored': True, 'umami': um_res, 'umami_warning': um_warn})
+            return jsonify({'success': True, 'id': existing['id'], 'restored': True, 'umami': um_res, 'umami_warning': um_warn, 'cz02': cz02_res})
+        cz02_plan = precheck_site_config(current_user, None, country, url, ck, cs, data)
         conn.execute('''INSERT INTO sites
             (url, consumer_key, consumer_secret, manager, mask_id, umami_website_id, country, product_master_id, cod_on_hold_is_shipped)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)''',
@@ -9522,6 +9530,7 @@ def add_site():
         from order_notification_service import write_site_watermark
         write_site_watermark(conn, new_id, url, reason="site_added", not_before=True)
         conn.commit()
+        cz02_res = apply_site_config(int(current_user.id), new_id, *cz02_plan) if (new_id and cz02_plan) else None
         if new_id:
             _schedule_site_webhook_sync_async(new_id)
         um_res, um_warn = (None, None)
@@ -9529,7 +9538,13 @@ def add_site():
             um_res, um_warn = _sync_site_umami_after_save(
                 conn, new_id, url, manager, country, umami_website_id, provision=sync_to_umami
             )
-        return jsonify({'success': True, 'id': new_id, 'umami': um_res, 'umami_warning': um_warn})
+        return jsonify({'success': True, 'id': new_id, 'umami': um_res, 'umami_warning': um_warn, 'cz02': cz02_res})
+    except Cz02Denied:
+        conn.rollback()
+        return jsonify({'error': '无权配置捷克 02 仓站点'}), 403
+    except Cz02Blocked as e:
+        conn.rollback()
+        return jsonify({'error': str(e)}), 409
     except Exception as e:
         conn.rollback()
         return jsonify({'error': str(e)}), 500
@@ -9560,6 +9575,8 @@ def update_site(site_id):
         url = url[:-1]
 
     conn = get_db_connection()
+    from phase1b.rules import Blocked as Cz02Blocked
+    from phase1b.store import Denied as Cz02Denied, apply_site_config, precheck_site_config
     try:
         lock_sql = 'SELECT * FROM sites WHERE id = ?'
         if sqlite3.is_postgres_backend():
@@ -9569,6 +9586,7 @@ def update_site(site_id):
             return jsonify({'error': '站点不存在'}), 404
         if is_site_archived(existing):
             return jsonify({'error': '站点连接已移除，请通过添加站点恢复连接', 'code': 'SITE_ARCHIVED'}), 409
+        cz02_plan = precheck_site_config(current_user, site_id, country, url, ck, cs, data)
         mask_id = (data.get('mask_id') or '').strip() if 'mask_id' in data else (existing['mask_id'] or '')
         umami_website_id = (data.get('umami_website_id') or '').strip() if 'umami_website_id' in data else (existing['umami_website_id'] or '')
         if cod_on_hold_raw is None:
@@ -9590,9 +9608,16 @@ def update_site(site_id):
             from order_notification_service import write_site_watermark
             write_site_watermark(conn, site_id, url, reason="site_url_changed")
         conn.commit()
+        cz02_res = apply_site_config(int(current_user.id), site_id, *cz02_plan) if cz02_plan else None
         _schedule_site_webhook_sync_async(site_id)
         _, um_warn = _sync_site_umami_after_save(conn, site_id, url, manager, country, umami_website_id, provision=False)
-        return jsonify({'success': True, 'umami_warning': um_warn})
+        return jsonify({'success': True, 'umami_warning': um_warn, 'cz02': cz02_res})
+    except Cz02Denied:
+        conn.rollback()
+        return jsonify({'error': '无权配置捷克 02 仓站点'}), 403
+    except Cz02Blocked as e:
+        conn.rollback()
+        return jsonify({'error': str(e)}), 409
     except Exception as e:
         conn.rollback()
         return jsonify({'error': str(e)}), 500

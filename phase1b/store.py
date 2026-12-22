@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from datetime import timedelta
 import json
+import re
 
 import psycopg
 from psycopg.rows import dict_row
@@ -236,3 +237,98 @@ def list_states(user, ids=None):
             (ids, list(sites)),
         )
         return {row['id']: row for row in rows}
+
+
+_PREFIX_RE = re.compile(r'^(?:[a-z][a-z0-9]{1,35}|[0-9]+[a-z][a-z0-9]{0,31})$')
+
+
+def list_site_configs(user):
+    if (
+        not db_backend.is_postgres_backend()
+        or not getattr(user, 'is_authenticated', False)
+        or not user.is_admin()
+        or int(user.id) in FROZEN_LEGACY_PARTNER_USER_IDS
+    ):
+        return {}
+    with connect() as db:
+        if not db.execute("SELECT to_regclass('phase1b.all_prefixes') AS ok").fetchone()['ok']:
+            return {}
+        rows = db.execute('SELECT * FROM phase1b.all_prefixes ORDER BY site_id').fetchall()
+        return {int(r['site_id']): dict(r) for r in rows}
+
+
+def _as_bool(val):
+    return val in (True, 'true', 'True', 1, '1', 'on', 'yes')
+
+
+def precheck_site_config(user, site_id, country, url, ck, cs, data):
+    if not isinstance(data, dict) or not any(
+        k in data for k in ('cz02_prefix', 'cz02_web_push', 'cz02_auto_backfill')
+    ):
+        return None
+    if not db_backend.is_postgres_backend():
+        return None
+    if (
+        not getattr(user, 'is_authenticated', False)
+        or not user.is_admin()
+        or int(user.id) in FROZEN_LEGACY_PARTNER_USER_IDS
+    ):
+        raise Denied()
+    prefix = str(data.get('cz02_prefix') or '').strip().lower()
+    web_push = _as_bool(data.get('cz02_web_push'))
+    auto_backfill = _as_bool(data.get('cz02_auto_backfill'))
+
+    with connect() as db:
+        if not db.execute("SELECT to_regclass('phase1b.all_prefixes') AS ok").fetchone()['ok']:
+            return None
+        all_rows = db.execute('SELECT * FROM phase1b.all_prefixes').fetchall()
+        existing = next((r for r in all_rows if site_id and int(r['site_id']) == int(site_id)), None)
+        if not existing and not prefix and not web_push and not auto_backfill:
+            return None
+        if str(country or '').strip().upper() != 'PL':
+            if existing:
+                if web_push or auto_backfill:
+                    raise Blocked('仅波兰 (PL) 站点可开启捷克 02 仓推单与回填')
+                return existing['prefix'], False, False
+            raise Blocked('仅波兰 (PL) 站点支持绑定捷克 02 仓')
+        clean_url = str(url or '').strip().rstrip('/')
+        if not re.fullmatch(r'https://[^/\s]+', clean_url):
+            raise Blocked('启用捷克 02 仓的站点 URL 必须以 https:// 开头且不含子路径')
+        if (web_push or auto_backfill) and (not str(ck or '').strip() or not str(cs or '').strip()):
+            raise Blocked('开启捷克 02 仓前请填写完整的 Consumer Key 与 Consumer Secret')
+        if existing:
+            if prefix and prefix != existing['prefix']:
+                raise Blocked(
+                    f"该站已绑定跨速达单号前缀 {existing['prefix']}，为防止历史及在途仓单断链禁止修改前缀；如需停用请关闭开关"
+                )
+            return existing['prefix'], web_push, auto_backfill
+        if not _PREFIX_RE.fullmatch(prefix):
+            raise Blocked('请填写 2~36 位小写字母或数字作为跨速达单号前缀（不能为纯数字）')
+        for other in all_rows:
+            op = other['prefix']
+            if (
+                op == prefix
+                or re.fullmatch(rf'{re.escape(op)}[0-9]+', prefix)
+                or re.fullmatch(rf'{re.escape(prefix)}[0-9]+', op)
+            ):
+                raise Blocked(
+                    f"单号前缀 {prefix} 与现有站点 {other['domain']}（前缀 {op}）冲突或存在数字后缀歧义，请改用纯字母结尾前缀（如 {prefix}pl）"
+                )
+        return prefix, web_push, auto_backfill
+
+
+def apply_site_config(uid, site_id, prefix, web_push, auto_backfill):
+    if not uid or int(uid) in FROZEN_LEGACY_PARTNER_USER_IDS:
+        raise Denied()
+    with connect() as db:
+        try:
+            row = db.execute(
+                'SELECT phase1b.configure_site(%s, %s, %s, %s, %s) AS res',
+                (int(uid), int(site_id), str(prefix or '').strip().lower(), bool(web_push), bool(auto_backfill)),
+            ).fetchone()
+            db.commit()
+            return row['res']
+        except psycopg.errors.RaiseException as exc:
+            db.rollback()
+            msg = getattr(exc.diag, 'message_primary', None) or str(exc)
+            raise Blocked(msg) from None

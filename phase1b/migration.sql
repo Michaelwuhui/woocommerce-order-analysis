@@ -27,14 +27,17 @@ BEGIN
  IF NOT pg_has_role('woo_cz02_sync','phase1a_ingest','USAGE')
     OR NOT has_column_privilege('woo_analysis_app','public.sites','consumer_secret','SELECT')
     OR NOT has_column_privilege('woo_analysis_app','public.orders','status','UPDATE')
-    OR (SELECT array_agg(p.site_id ORDER BY p.site_id) FROM phase1a.prefixes p
-        JOIN public.sites s ON s.id=p.site_id AND s.url='https://'||p.domain AND s.country='PL')
-       IS DISTINCT FROM ARRAY[2,4,13,14,15,16,17,18,20,24,25,27,34,39,44,50,51,53,71,72]::bigint[]
-    OR (SELECT count(*) FROM phase1a.prefixes)<>20
-    OR (SELECT array_agg(prefix ORDER BY site_id) FROM phase1a.prefixes)
-       IS DISTINCT FROM ARRAY['strefa','vapeprim','vapepl','vapeskleps','vapedream','vapegopl','vapeszczy',
-         'vapixo','vapestar','mocpuff','hivape','vapeklub','merrymipl','hifancypl','vapewpolsce','vapedym',
-         'puffpl','wapowanie','chmurkapl','fumotpl']
+    OR (SELECT count(*) FROM phase1a.prefixes)<18
+    OR EXISTS (
+         SELECT 1 FROM phase1a.prefixes p
+         LEFT JOIN public.sites s ON s.id=p.site_id AND s.country='PL'
+           AND coalesce(s.api_status,'')<>'archived' AND s.url='https://'||p.domain
+         WHERE s.id IS NULL OR p.prefix !~ '^([a-z][a-z0-9]{0,39}|[0-9]+[a-z][a-z0-9]{0,35})$'
+       )
+    OR EXISTS (
+         SELECT 1 FROM phase1a.prefixes a JOIN phase1a.prefixes b ON a.site_id<>b.site_id
+         WHERE a.prefix=b.prefix OR a.prefix ~ ('^'||b.prefix||'[0-9]+$')
+       )
  THEN RAISE EXCEPTION '一期角色、订单权限或波兰站签批清单不符'; END IF;
  IF to_regnamespace('phase1b_disabled') IS NOT NULL THEN
    IF to_regnamespace('phase1b') IS NOT NULL OR to_regclass('phase1b_disabled.site_flags') IS NULL
@@ -107,11 +110,18 @@ CREATE TABLE IF NOT EXISTS phase1b.audit(
 -- 只投影必要的身份、冻结和出库证据，不向主应用开放一期写入口。
 CREATE OR REPLACE VIEW phase1b.sites WITH (security_barrier=true) AS
  SELECT f.site_id,p.prefix,p.domain,s.url,f.web_push_enabled,f.auto_woo_backfill_enabled,
-        cfg.enabled AND cfg.app_verified AND w.is_active AND w.code='CZ02' AND s.api_status='ok' AS ready
+        cfg.enabled AND cfg.app_verified AND w.is_active AND w.code='CZ02'
+        AND coalesce(s.api_status,'')<>'archived'
+        AND coalesce(s.consumer_key,'')<>'' AND coalesce(s.consumer_secret,'')<>'' AS ready
  FROM phase1b.site_flags f JOIN phase1a.prefixes p USING(site_id)
  JOIN public.sites s ON s.id=p.site_id AND s.country='PL' AND s.url='https://'||p.domain
  JOIN phase1a.settings cfg ON cfg.tenant='907-2' AND cfg.warehouse_id=11
  JOIN public.warehouses w ON w.id=cfg.warehouse_id;
+CREATE OR REPLACE VIEW phase1b.all_prefixes WITH (security_barrier=true) AS
+ SELECT p.site_id,p.prefix,p.domain,
+        coalesce(f.web_push_enabled,false) AS web_push_enabled,
+        coalesce(f.auto_woo_backfill_enabled,false) AS auto_woo_backfill_enabled
+ FROM phase1a.prefixes p LEFT JOIN phase1b.site_flags f USING(site_id);
 CREATE OR REPLACE VIEW phase1b.receipts AS
  SELECT r.order_id,r.tracking,r.reference,r.woo_id,r.source,
         l.shipped_at::timestamp AT TIME ZONE 'UTC' AS shipped_at
@@ -154,9 +164,95 @@ END $$;
 REVOKE ALL ON FUNCTION phase1b.on_receipt() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER phase1b_after_receipt AFTER INSERT ON phase1a.receipts
  FOR EACH ROW EXECUTE FUNCTION phase1b.on_receipt();
+
+CREATE OR REPLACE FUNCTION phase1b.configure_site(
+ p_operator_id bigint, p_site_id bigint, p_prefix text, p_web_push boolean, p_auto_backfill boolean
+) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+ v_site record;
+ v_existing record;
+ v_conflict record;
+ v_prefix text := lower(btrim(coalesce(p_prefix,'')));
+ v_domain text;
+ v_push boolean := coalesce(p_web_push,false);
+ v_backfill boolean := coalesce(p_auto_backfill,false);
+BEGIN
+ PERFORM pg_advisory_xact_lock(9072,601), pg_advisory_xact_lock(9072,602), pg_advisory_xact_lock(9072,603);
+ IF p_operator_id IS NULL OR p_operator_id IN (10,11,18)
+    OR NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id=p_operator_id AND u.role='admin')
+ THEN RAISE EXCEPTION '无权配置捷克 02 仓站点映射'; END IF;
+
+ SELECT id,url,country,api_status,consumer_key,consumer_secret INTO v_site
+ FROM public.sites WHERE id=p_site_id FOR SHARE;
+ IF NOT FOUND OR coalesce(v_site.api_status,'')='archived' THEN
+   RAISE EXCEPTION '站点不存在或已移除归档';
+ END IF;
+
+ SELECT site_id,prefix,domain INTO v_existing FROM phase1a.prefixes WHERE site_id=p_site_id;
+ IF NOT FOUND AND v_prefix='' AND NOT v_push AND NOT v_backfill THEN
+   RETURN jsonb_build_object('configured',false);
+ END IF;
+
+ IF coalesce(v_site.country,'')<>'PL' THEN
+   RAISE EXCEPTION '仅波兰 (PL) 站点支持绑定捷克 02 仓';
+ END IF;
+ IF coalesce(v_site.url,'') !~ '^https://[^/[:space:]]+$' THEN
+   RAISE EXCEPTION '站点 URL 必须为标准 https:// 主域名（不含末尾斜杠或子路径）';
+ END IF;
+ IF (v_push OR v_backfill) AND (coalesce(btrim(v_site.consumer_key),'')='' OR coalesce(btrim(v_site.consumer_secret),'')='') THEN
+   RAISE EXCEPTION '开启捷克 02 仓前请先填写站点的 Consumer Key 与 Consumer Secret';
+ END IF;
+ v_domain := regexp_replace(v_site.url,'^https://','');
+
+ IF FOUND THEN
+   IF v_prefix<>'' AND v_prefix<>v_existing.prefix THEN
+     RAISE EXCEPTION '该站已绑定跨速达单号前缀 %，为防止历史及在途仓单断链禁止修改前缀；如需停用请关闭下方两个开关',v_existing.prefix;
+   END IF;
+   v_prefix := v_existing.prefix;
+   IF v_existing.domain<>v_domain THEN
+     UPDATE phase1a.prefixes SET domain=v_domain WHERE site_id=p_site_id;
+   END IF;
+ ELSE
+   IF v_prefix !~ '^([a-z][a-z0-9]{1,35}|[0-9]+[a-z][a-z0-9]{0,31})$' THEN
+     RAISE EXCEPTION '单号前缀格式无效：请填写 2~36 位小写字母或数字（不能为纯数字）';
+   END IF;
+   SELECT site_id,prefix,domain INTO v_conflict
+   FROM phase1a.prefixes e
+   WHERE e.prefix=v_prefix
+      OR v_prefix ~ ('^'||e.prefix||'[0-9]+$')
+      OR e.prefix ~ ('^'||v_prefix||'[0-9]+$')
+   LIMIT 1;
+   IF FOUND THEN
+     RAISE EXCEPTION '单号前缀 % 与现有站点 %（前缀 %）冲突或存在数字后缀歧义，请改用纯字母结尾的不重名前缀（如 %pl）',
+       v_prefix,v_conflict.domain,v_conflict.prefix,v_prefix;
+   END IF;
+   INSERT INTO phase1a.prefixes(prefix,site_id,domain) VALUES(v_prefix,p_site_id,v_domain);
+ END IF;
+
+ INSERT INTO phase1b.site_flags(site_id,web_push_enabled,auto_woo_backfill_enabled,changed_at,changed_by)
+ VALUES(p_site_id,v_push,v_backfill,now(),'uid:'||p_operator_id::text)
+ ON CONFLICT(site_id) DO UPDATE SET
+   web_push_enabled=excluded.web_push_enabled,
+   auto_woo_backfill_enabled=excluded.auto_woo_backfill_enabled,
+   changed_at=now(),
+   changed_by=excluded.changed_by;
+
+ INSERT INTO phase1b.audit(operator_id,action,details)
+ VALUES(p_operator_id,'网页自助配置站点前缀与开关',jsonb_build_object(
+   'site_id',p_site_id,'domain',v_domain,'prefix',v_prefix,
+   'web_push_enabled',v_push,'auto_woo_backfill_enabled',v_backfill));
+
+ RETURN jsonb_build_object(
+   'configured',true,'site_id',p_site_id,'domain',v_domain,'prefix',v_prefix,
+   'web_push_enabled',v_push,'auto_woo_backfill_enabled',v_backfill);
+END $$;
+REVOKE ALL ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean) FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync;
+
 REVOKE ALL ON ALL TABLES IN SCHEMA phase1b FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync,woo_analysis_app;
 GRANT USAGE ON SCHEMA phase1b TO woo_analysis_app;
-GRANT SELECT ON phase1b.sites,phase1b.holds,phase1b.receipts,phase1b.allocations TO woo_analysis_app;
+GRANT SELECT ON phase1b.sites,phase1b.all_prefixes,phase1b.holds,phase1b.receipts,phase1b.allocations TO woo_analysis_app;
+GRANT EXECUTE ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean) TO woo_analysis_app;
 GRANT SELECT,INSERT ON phase1b.batches TO woo_analysis_app;
 GRANT SELECT,INSERT,UPDATE ON phase1b.submissions TO woo_analysis_app;
 GRANT SELECT,UPDATE(status,attempts,next_attempt_at,updated_at,message,method,verify_only) ON phase1b.woo_backfill_jobs TO woo_analysis_app;

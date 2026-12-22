@@ -249,6 +249,22 @@
                                         {% endif %}
                                         <span class="text-white">{{ site.url.replace('https://www.',
                                             '').replace('https://', '') }}</span>
+                                        {% set cz02_cfg = (cz02_site_configs or {}).get(site.id) if not site_sync_only else None %}
+                                        {% if cz02_cfg %}
+                                        {% if cz02_cfg.web_push_enabled and cz02_cfg.auto_woo_backfill_enabled %}
+                                        <span class="badge ms-2"
+                                            style="background:rgba(16,185,129,0.16); color:#34d399; border:1px solid rgba(16,185,129,0.4); font-weight:500;"
+                                            title="已开启捷克 02 仓网页推单与出库自动回填（单号前缀：{{ cz02_cfg.prefix }}）">
+                                            📦 捷克02仓 · {{ cz02_cfg.prefix }}
+                                        </span>
+                                        {% else %}
+                                        <span class="badge ms-2"
+                                            style="background:rgba(245,158,11,0.16); color:#fbbf24; border:1px solid rgba(245,158,11,0.4); font-weight:500;"
+                                            title="捷克 02 仓单号前缀：{{ cz02_cfg.prefix }}">
+                                            📦 捷克02仓 · {{ cz02_cfg.prefix }} ({{ '仅推仓' if cz02_cfg.web_push_enabled else ('仅回填' if cz02_cfg.auto_woo_backfill_enabled else '已暂停') }})
+                                        </span>
+                                        {% endif %}
+                                        {% endif %}
                                         {% if not site_sync_only and site.product_master_id and masters_lookup.get(site.product_master_id) %}
                                         {% set m = masters_lookup[site.product_master_id] %}
                                         <span class="badge ms-2"
@@ -359,7 +375,11 @@
                                     data-manager="{{ site.manager or '' }}" data-mask-id="{{ site.mask_id or '' }}" data-umami-id="{{ site.umami_website_id or '' }}"
                                     data-country="{{ site.country or '' }}"
                                     data-cod-on-hold-is-shipped="{{ site.cod_on_hold_is_shipped or 0 }}"
-                                    data-product-master-id="{{ site.product_master_id or '' }}"><i class="bi bi-pencil"></i></button>
+                                    data-product-master-id="{{ site.product_master_id or '' }}"
+                                    {% set cz02_btn = (cz02_site_configs or {}).get(site.id) %}
+                                    data-cz02-prefix="{{ cz02_btn.prefix if cz02_btn else '' }}"
+                                    data-cz02-push="{{ '1' if (cz02_btn and cz02_btn.web_push_enabled) else '0' }}"
+                                    data-cz02-backfill="{{ '1' if (cz02_btn and cz02_btn.auto_woo_backfill_enabled) else '0' }}"><i class="bi bi-pencil"></i></button>
                                 <button class="btn btn-sm btn-outline-danger delete-btn" data-site-id="{{ site.id }}"><i
                                         class="bi bi-trash"></i></button>
                                 {% endif %}
@@ -1640,6 +1660,28 @@
                             <span class="text-info">默认规则：选择 PL / CZ / HU 自动勾选，AU 及其他国家不勾选。</span>
                         </div>
                     </div>
+                    {% if postgres_sync and not site_sync_only %}
+                    <div class="mb-3 p-3 rounded" id="addSiteCz02Box" style="display:none; background:rgba(16,185,129,0.07); border:1px solid rgba(16,185,129,0.3);">
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                            <span class="text-white fw-bold"><i class="bi bi-box-seam me-1 text-success"></i>捷克 02 仓（跨速达 907-2）直连配置</span>
+                            <button type="button" class="btn btn-sm btn-outline-success py-0 px-2" id="addSiteCz02QuickBtn">⚡ 一键开启并填入推荐前缀</button>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label text-white-50 small mb-1">跨速达单号前缀（小写字母/数字，绑定后防撞单不可改）</label>
+                            <input type="text" class="form-control form-control-sm bg-dark text-white border-secondary border-opacity-50 font-monospace"
+                                id="addSiteCz02Prefix" placeholder="如 strefabuch（留空且不勾开关则暂不接入）" maxlength="36" autocomplete="off">
+                            <div class="form-text small" id="addSiteCz02Hint">用于生成唯一仓单号（前缀 + 订单 ID），系统会自动避开与现有站点前缀冲突</div>
+                        </div>
+                        <div class="form-check mb-1">
+                            <input class="form-check-input" type="checkbox" id="addSiteCz02WebPush">
+                            <label class="form-check-label text-white small" for="addSiteCz02WebPush">开启网页端一键推捷克 02 仓（「发货管理 → 待发货」防错预检推单）</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="addSiteCz02AutoBackfill">
+                            <label class="form-check-label text-white small" for="addSiteCz02AutoBackfill">开启跨速达 status=60 出库自动回填独立站并发发货通知邮件</label>
+                        </div>
+                    </div>
+                    {% endif %}
                     <div class="mb-3">
                         <label class="form-label text-white-50">Umami Website ID</label>
                         <input type="text" class="form-control bg-dark text-white border-secondary border-opacity-25 font-monospace"
@@ -1732,6 +1774,28 @@
                             <span class="text-info">默认规则：PL / CZ / HU 自动勾选，AU 及其他国家不勾选。</span>
                         </div>
                     </div>
+                    {% if postgres_sync and not site_sync_only %}
+                    <div class="mb-3 p-3 rounded" id="editSiteCz02Box" style="display:none; background:rgba(16,185,129,0.07); border:1px solid rgba(16,185,129,0.3);">
+                        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                            <span class="text-white fw-bold"><i class="bi bi-box-seam me-1 text-success"></i>捷克 02 仓（跨速达 907-2）直连配置</span>
+                            <button type="button" class="btn btn-sm btn-outline-success py-0 px-2" id="editSiteCz02QuickBtn">⚡ 一键开启并填入推荐前缀</button>
+                        </div>
+                        <div class="mb-2">
+                            <label class="form-label text-white-50 small mb-1">跨速达单号前缀</label>
+                            <input type="text" class="form-control form-control-sm bg-dark text-white border-secondary border-opacity-50 font-monospace"
+                                id="editSiteCz02Prefix" placeholder="如 vapecool" maxlength="36" autocomplete="off">
+                            <div class="form-text small" id="editSiteCz02Hint"></div>
+                        </div>
+                        <div class="form-check mb-1">
+                            <input class="form-check-input" type="checkbox" id="editSiteCz02WebPush">
+                            <label class="form-check-label text-white small" for="editSiteCz02WebPush">开启网页端一键推捷克 02 仓</label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="checkbox" id="editSiteCz02AutoBackfill">
+                            <label class="form-check-label text-white small" for="editSiteCz02AutoBackfill">开启跨速达 status=60 出库自动回填独立站并发发货通知邮件</label>
+                        </div>
+                    </div>
+                    {% endif %}
                     <div class="mb-3">
                         <label class="form-label text-white-50">站点 URL</label>
                         <input type="url" class="form-control bg-dark text-white border-secondary border-opacity-25"
@@ -2740,10 +2804,122 @@
         }
         const ON_HOLD_SHIPPED_DEFAULT_COUNTRIES = new Set(['PL', 'CZ', 'HU']);
         let addSiteOnHoldUserTouched = false;
+        const CZ02_SITE_CONFIGS = {{ (cz02_site_configs or {}) | tojson }};
+
+        function cz02PrefixConflict(cand, excludeSiteId = '') {
+            if (!cand || !/^(?:[a-z][a-z0-9]{1,35}|[0-9]+[a-z][a-z0-9]{0,31})$/.test(cand)) {
+                return '请填写 2~36 位小写字母或数字（不能为纯数字）';
+            }
+            for (const [sid, cfg] of Object.entries(CZ02_SITE_CONFIGS)) {
+                if (String(sid) === String(excludeSiteId || '')) continue;
+                const op = cfg.prefix || '';
+                if (!op) continue;
+                const shortP = op.length <= cand.length ? op : cand;
+                const longP = op.length <= cand.length ? cand : op;
+                if (op === cand || (longP.startsWith(shortP) && /^[0-9]+$/.test(longP.slice(shortP.length)))) {
+                    return `与现有站点 ${cfg.domain}（前缀 ${op}）冲突，请换用纯字母结尾前缀（如 ${cand}pl）`;
+                }
+            }
+            return '';
+        }
+
+        function suggestCz02Prefix(rawUrl, excludeSiteId = '') {
+            let host = String(rawUrl || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].replace(/^www\./, '');
+            const parts = host.split('.').filter(Boolean);
+            let base = (parts[0] || '').replace(/[^a-z0-9]/g, '');
+            const tld = (parts[1] || 'pl').replace(/[^a-z]/g, '') || 'pl';
+            if (!base || /^[0-9]+$/.test(base)) base = 'pl' + base;
+            if (base.length < 2) base = base + 'pl';
+            for (const cand of [base, base + tld, base + 'shop', base + 'eu', base + 'sklep']) {
+                const c = cand.slice(0, 34);
+                if (!cz02PrefixConflict(c, excludeSiteId)) return c;
+            }
+            return (base + 'czpl').slice(0, 34);
+        }
+
+        function updateCz02Hint(mode) {
+            const box = document.getElementById(mode + 'SiteCz02Box');
+            if (!box) return;
+            const country = String(document.getElementById(mode + 'SiteCountry')?.value || '').trim().toUpperCase();
+            const siteId = mode === 'edit' ? (document.getElementById('editSiteId')?.value || '') : '';
+            const bound = siteId && CZ02_SITE_CONFIGS[siteId] ? CZ02_SITE_CONFIGS[siteId].prefix : '';
+            box.style.display = (country === 'PL' || bound) ? '' : 'none';
+            const input = document.getElementById(mode + 'SiteCz02Prefix');
+            const hint = document.getElementById(mode + 'SiteCz02Hint');
+            const quickBtn = document.getElementById(mode + 'SiteCz02QuickBtn');
+            if (!input || !hint) return;
+            if (bound) {
+                input.value = bound;
+                input.readOnly = true;
+                if (quickBtn) quickBtn.style.display = 'none';
+                hint.innerHTML = `<span class="text-info">🔒 已绑定跨速达前缀 <code>${bound}</code>（不可修改，防历史及在途单号断链；可随时切换下方开关）</span>`;
+                return;
+            }
+            input.readOnly = false;
+            if (quickBtn) quickBtn.style.display = '';
+            const val = input.value.trim().toLowerCase();
+            const pushOn = document.getElementById(mode + 'SiteCz02WebPush')?.checked;
+            const backOn = document.getElementById(mode + 'SiteCz02AutoBackfill')?.checked;
+            if (!val && !pushOn && !backOn) {
+                hint.innerHTML = '<span class="text-muted">留空且不勾开关则暂不接入捷克 02 仓；点击右上角可一键自动填入推荐前缀并开启</span>';
+                return;
+            }
+            const err = cz02PrefixConflict(val, siteId);
+            hint.innerHTML = err
+                ? `<span class="text-warning">⚠️ ${err}</span>`
+                : `<span class="text-success">✓ 前缀 <code>${val}</code> 可用，与现有站点无冲突</span>`;
+        }
+
+        ['add', 'edit'].forEach(mode => {
+            const countryEl = document.getElementById(mode + 'SiteCountry');
+            const urlEl = document.getElementById(mode + 'SiteUrl');
+            const prefixEl = document.getElementById(mode + 'SiteCz02Prefix');
+            const pushEl = document.getElementById(mode + 'SiteCz02WebPush');
+            const backEl = document.getElementById(mode + 'SiteCz02AutoBackfill');
+            const quickBtn = document.getElementById(mode + 'SiteCz02QuickBtn');
+            if (!prefixEl) return;
+            countryEl?.addEventListener('change', () => updateCz02Hint(mode));
+            urlEl?.addEventListener('input', () => {
+                if (!prefixEl.readOnly && (pushEl?.checked || backEl?.checked) && !prefixEl.dataset.touched) {
+                    prefixEl.value = suggestCz02Prefix(urlEl.value, mode === 'edit' ? document.getElementById('editSiteId')?.value : '');
+                }
+                updateCz02Hint(mode);
+            });
+            prefixEl.addEventListener('input', () => {
+                prefixEl.value = prefixEl.value.toLowerCase().replace(/[^a-z0-9]/g, '');
+                prefixEl.dataset.touched = prefixEl.value ? '1' : '';
+                updateCz02Hint(mode);
+            });
+            const onToggle = () => {
+                if (!prefixEl.readOnly && !prefixEl.value.trim() && (pushEl?.checked || backEl?.checked)) {
+                    prefixEl.value = suggestCz02Prefix(urlEl?.value, mode === 'edit' ? document.getElementById('editSiteId')?.value : '');
+                }
+                updateCz02Hint(mode);
+            };
+            pushEl?.addEventListener('change', onToggle);
+            backEl?.addEventListener('change', onToggle);
+            quickBtn?.addEventListener('click', () => {
+                if (!prefixEl.readOnly && !prefixEl.value.trim()) {
+                    prefixEl.value = suggestCz02Prefix(urlEl?.value, mode === 'edit' ? document.getElementById('editSiteId')?.value : '');
+                }
+                if (pushEl) pushEl.checked = true;
+                if (backEl) backEl.checked = true;
+                updateCz02Hint(mode);
+            });
+        });
 
         function syncAddSiteOnHoldDefaultByCountry(forceReset = false) {
             const countryEl = document.getElementById('addSiteCountry');
             const chkEl = document.getElementById('addSiteCodOnHoldIsShipped');
+            if (forceReset) {
+                const pEl = document.getElementById('addSiteCz02Prefix');
+                const wEl = document.getElementById('addSiteCz02WebPush');
+                const bEl = document.getElementById('addSiteCz02AutoBackfill');
+                if (pEl) { pEl.value = ''; pEl.dataset.touched = ''; }
+                if (wEl) wEl.checked = false;
+                if (bEl) bEl.checked = false;
+            }
+            updateCz02Hint('add');
             if (!chkEl) return;
             if (forceReset) {
                 addSiteOnHoldUserTouched = false;
@@ -2855,6 +3031,19 @@
                 const addOnHoldEl = document.getElementById('addSiteCodOnHoldIsShipped');
                 if (addOnHoldEl && (addSiteOnHoldUserTouched || (data.country || '').trim())) {
                     data.cod_on_hold_is_shipped = addOnHoldEl.checked ? 1 : 0;
+                }
+                const addCzBox = document.getElementById('addSiteCz02Box');
+                if (addCzBox && addCzBox.style.display !== 'none') {
+                    const czPfx = (document.getElementById('addSiteCz02Prefix')?.value || '').trim().toLowerCase();
+                    const czPush = Boolean(document.getElementById('addSiteCz02WebPush')?.checked);
+                    const czBack = Boolean(document.getElementById('addSiteCz02AutoBackfill')?.checked);
+                    if (czPfx || czPush || czBack) {
+                        const czErr = cz02PrefixConflict(czPfx);
+                        if (czErr) { alert('捷克 02 仓配置有误：' + czErr); return; }
+                        data.cz02_prefix = czPfx;
+                        data.cz02_web_push = czPush;
+                        data.cz02_auto_backfill = czBack;
+                    }
                 }
 
                 const orig = saveBtn.innerHTML;
@@ -2983,6 +3172,24 @@
                 data.cod_on_hold_is_shipped =
                     document.getElementById('editSiteCodOnHoldIsShipped').checked ? 1 : 0;
 
+                const editCzBox = document.getElementById('editSiteCz02Box');
+                if (editCzBox && editCzBox.style.display !== 'none') {
+                    const czPfxEl = document.getElementById('editSiteCz02Prefix');
+                    const czPfx = (czPfxEl?.value || '').trim().toLowerCase();
+                    const czPush = Boolean(document.getElementById('editSiteCz02WebPush')?.checked);
+                    const czBack = Boolean(document.getElementById('editSiteCz02AutoBackfill')?.checked);
+                    const wasBound = Boolean(CZ02_SITE_CONFIGS[siteId]?.prefix);
+                    if (wasBound || czPfx || czPush || czBack) {
+                        if (!wasBound) {
+                            const czErr = cz02PrefixConflict(czPfx, siteId);
+                            if (czErr) { alert('捷克 02 仓配置有误：' + czErr); return; }
+                        }
+                        data.cz02_prefix = czPfx;
+                        data.cz02_web_push = czPush;
+                        data.cz02_auto_backfill = czBack;
+                    }
+                }
+
                 // If multistore toggle is off, force product_master_id to empty
                 // (the field would carry whatever was selected before unchecking)
                 if (!document.getElementById('editSiteMultistoreToggle').checked) {
@@ -3035,6 +3242,17 @@
                 // on-hold-is-shipped toggle
                 document.getElementById('editSiteCodOnHoldIsShipped').checked =
                     String(editBtn.dataset.codOnHoldIsShipped || '') === '1';
+
+                const editCzPfx = document.getElementById('editSiteCz02Prefix');
+                const editCzPush = document.getElementById('editSiteCz02WebPush');
+                const editCzBack = document.getElementById('editSiteCz02AutoBackfill');
+                if (editCzPfx) {
+                    editCzPfx.value = editBtn.dataset.cz02Prefix || '';
+                    editCzPfx.dataset.touched = '';
+                    if (editCzPush) editCzPush.checked = editBtn.dataset.cz02Push === '1';
+                    if (editCzBack) editCzBack.checked = editBtn.dataset.cz02Backfill === '1';
+                    updateCz02Hint('edit');
+                }
 
                 // Populate multistore section
                 const productMasterId = editBtn.dataset.productMasterId || '';

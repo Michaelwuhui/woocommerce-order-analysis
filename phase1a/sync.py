@@ -13,9 +13,9 @@ from psycopg.rows import dict_row
 import core as c
 
 SITES = """select id,regexp_replace(url,'^https?://','') domain from public.sites
-           where country='PL' and api_status='ok'"""
+           where country='PL' and coalesce(api_status,'')<>'archived'"""
 SEED = """select s.id site_id,o.woo_id,o.number from public.orders o join public.sites s on s.url=o.source
-          where s.country='PL' and s.api_status='ok' and left(o.date_created,10) between %s and %s"""
+          where s.country='PL' and coalesce(s.api_status,'')<>'archived' and left(o.date_created,10) between %s and %s"""
 MATCH = """select s.id site_id,o.woo_id,o.number,o.id,o.status,o.warehouse_id,
  (select id from public.warehouses where code='CZ02') cz_id,
  exists(select 1 from public.shipping_logs l where l.order_id=o.id) has_log,
@@ -123,7 +123,9 @@ def main():
     dates.add_argument('--day', type=dt.date.fromisoformat)
     dates.add_argument('--since', type=dt.date.fromisoformat)
     p.add_argument('--credentials', type=Path, required=True)
-    p.add_argument('--mapping', type=Path, required=True)
+    source_group = p.add_mutually_exclusive_group(required=True)
+    source_group.add_argument('--mapping', type=Path)
+    source_group.add_argument('--db-prefixes', action='store_true')
     p.add_argument('--manifest', type=Path, help='one exact customer reference per line')
     p.add_argument('--preview-unapproved', action='store_true')
     p.add_argument('--inventory-check', action='store_true')
@@ -132,10 +134,14 @@ def main():
     args = p.parse_args()
     if args.apply and args.preview_unapproved:
         p.error('unapproved mapping is dry-run only')
+    if args.db_prefixes and args.preview_unapproved:
+        p.error('db-prefixes only contains approved mappings')
     now = dt.datetime.now(dt.timezone.utc)
     window = period(args.day, args.since, now)
-    with args.mapping.open(encoding='utf-8-sig', newline='') as f:
-        mappings = list(csv.DictReader(f))
+    mappings = None
+    if args.mapping is not None:
+        with args.mapping.open(encoding='utf-8-sig', newline='') as f:
+            mappings = list(csv.DictReader(f))
     extra = args.manifest.read_text('utf-8-sig').splitlines() if args.manifest else []
     dsn = (args.credentials / 'database').read_text().strip()
     salt = (args.credentials / 'salt').read_text().strip()
@@ -148,10 +154,17 @@ def main():
         with conn.transaction():
             conn.execute('set transaction isolation level repeatable read read only')
             sites = {r['id']:r['domain'] for r in conn.execute(SITES)}
+            installed = conn.execute("select to_regnamespace('phase1a') is not null as ok").fetchone()['ok']
+            if args.db_prefixes:
+                if not installed:
+                    raise ValueError('phase1a not installed')
+                mappings = [
+                    dict(site_id=str(r['site_id']), domain=r['domain'], prefix=r['prefix'], approved='YES')
+                    for r in conn.execute('select site_id,domain,prefix from phase1a.prefixes order by site_id')
+                ]
             keys = c.prefixes(mappings, sites, preview=args.preview_unapproved)
             if not keys:
                 raise ValueError('no confirmed mappings')
-            installed = conn.execute("select to_regnamespace('phase1a') is not null as ok").fetchone()['ok']
             conf = conn.execute("select * from phase1a.settings").fetchone() if installed else {}
             if installed and conf.get('source_zone') != c.SOURCE_ZONE:
                 raise ValueError('unexpected provider timezone')
