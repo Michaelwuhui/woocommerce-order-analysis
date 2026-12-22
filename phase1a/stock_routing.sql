@@ -25,7 +25,7 @@ BEGIN
   ) VALUES (
     wid, 'cz02_wms', 'CZ02', '欧洲备货-55ZTG', 'https://cod.wy-spd.com/apicall',
     true, 0, 'external_wms', 'official_and_third_party',
-    '{"routing_policy":"cz02_live_stock","channels":{"locker":"欧洲备货-55ZTG","courier":"欧洲备货-55HU"},"read_only_phase":"1a_stock"}',
+    '{"routing_policy":"cz02_live_stock","channels":{"locker":"欧洲备货-55ZTG","courier":"欧洲备货-55HU"},"read_only_phase":"1a_stock","stock_sync_available_includes_oms_reservations":true}',
     now_txt, now_txt
   )
   ON CONFLICT (warehouse_id) DO UPDATE SET
