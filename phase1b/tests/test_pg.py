@@ -547,3 +547,165 @@ def test_self_service_site_onboarding_and_db_prefixes(db, client, seed, queue):
     with store.connect() as app_db:
         with pytest.raises(psycopg.errors.InsufficientPrivilege), app_db.transaction():
             app_db.execute("DELETE FROM phase1a.prefixes WHERE prefix='merrymiplpl'")
+
+
+def test_auto_push_colleague_isolation_and_cancel_guards(db, client, provider, seed, monkeypatch):
+    from datetime import datetime, timezone
+    from phase1b import auto_push, worker
+
+    monkeypatch.setattr(worker.time, 'sleep', lambda *_: None)
+    orig_insert = provider.insert
+    monkeypatch.setattr(
+        provider,
+        'insert',
+        lambda ref, tracking, **kw: orig_insert(ref, tracking if tracking.isdigit() else ''.join(c for c in ref if c.isdigit()).zfill(24), **kw),
+    )
+
+    # 初始化站点开关：仅单独对测试用吴辉站 51 (puffpl) 开启 auto_push，避免消费前面用例在 site 2 留下的未清理订单；同事站 13 关闭 auto_push
+    prev_flags = {
+        r['site_id']: dict(r) for r in db.execute('SELECT * FROM phase1b.site_flags').fetchall()
+    }
+    assert prev_flags[2]['auto_push_enabled'] and prev_flags[51]['auto_push_enabled'] and not prev_flags[13]['auto_push_enabled']
+    db.execute('UPDATE phase1b.site_flags SET auto_push_enabled = (site_id = 51)')
+    db.execute("UPDATE phase1b.site_flags SET web_push_enabled=true, auto_woo_backfill_enabled=true, auto_push_enabled=false WHERE site_id=13")
+    db.execute(
+        """INSERT INTO public.notification_targets(
+               id, name, channel_type, enabled, environment, manager_scope, manager_names_json, secret_ref
+           ) VALUES
+           ('wecom_all_fallback', '全部站点订单群', 'WECOM_BOT', true, 'production', 'all', '[]', 'env:FALLBACK_KEY'),
+           ('wecom_mgr51_only', '吴辉站点通知', 'WECOM_BOT', true, 'production', 'selected', '["负责人51"]', 'env:WUHUI_KEY')
+           ON CONFLICT (id) DO NOTHING"""
+    )
+
+    created_oids = []
+    try:
+        oid_colleague = seed(8101, site=13, minutes=240)
+        oid_cooldown = seed(8102, site=51, minutes=30)
+        oid_held = seed(8103, site=51, minutes=240)
+        oid_inbox_hold = seed(8104, site=51, minutes=240)
+        oid_src_cancelled = seed(8105, site=51, minutes=240)
+        oid_bad_locker = seed(8106, site=51, minutes=240, locker='NOTEXIST99')
+        oid_ready = seed(8107, site=51, minutes=240)
+        created_oids.extend([
+            oid_colleague, oid_cooldown, oid_held, oid_inbox_hold, oid_src_cancelled, oid_bad_locker, oid_ready
+        ])
+
+        db.execute(
+            "INSERT INTO phase1b.customer_holds(hold_key, hold_until, reason, released) VALUES ('puffpl8103', '2026-12-30', '客户假期延后发货', false)"
+        )
+
+        sent_messages = []
+
+        def fake_wecom(target, text):
+            assert target['id'] == 'wecom_mgr51_only'
+            sent_messages.append((target['id'], text))
+            return {'accepted': True}
+
+        def fake_source(meta):
+            if meta['id'] == oid_src_cancelled:
+                return 'cancelled', '客户已在源站取消'
+            return 'processing', ''
+
+        cur_time = datetime(2026, 12, 22, 5, 25, tzinfo=timezone.utc)
+
+        # 1. Fail-Closed 验证：当邮件/社媒扫描失败时，整轮绝不裸推任何订单，并向专属群发一次安全暂缓告警
+        def broken_inbox():
+            raise auto_push.InboxGuardError('模拟邮件中心连接超时')
+
+        with store.connect() as app_db:
+            fail_res = auto_push.run_auto_push(
+                app_db,
+                provider=provider,
+                inbox_scanner=broken_inbox,
+                source_checker=fake_source,
+                wecom_sender=fake_wecom,
+                now=cur_time,
+            )
+        assert fail_res['status'] == 'inbox_guard_failed' and fail_res['enqueued'] == 0
+        assert len(sent_messages) == 1 and 'Fail-Closed' in sent_messages[0][1]
+        assert (
+            db.execute('SELECT count(*) c FROM phase1b.submissions WHERE order_id=ANY(%s)', (created_oids,)).fetchone()['c']
+            == 0
+        )
+
+        # 2. 正常轮次：同事站 8101 不碰、未满2h 8102 顺延、延期池 8103 跳过、有未回邮件的 8104 暂缓、源站已撤单 8105 同步取消、坏柜号 8106 提醒、全绿 8107 自动入队推仓
+        sent_messages.clear()
+
+        def active_inbox():
+            return auto_push.UnhandledContacts(emails={'8104@test.example'})
+
+        with store.connect() as app_db:
+            ok_res = auto_push.run_auto_push(
+                app_db,
+                provider=provider,
+                inbox_scanner=active_inbox,
+                source_checker=fake_source,
+                wecom_sender=fake_wecom,
+                now=cur_time,
+            )
+        assert ok_res['status'] == 'ok'
+        assert ok_res['enqueued'] >= 1
+        assert ok_res['cooldown_skipped'] >= 1
+        assert ok_res['held_skipped'] >= 1
+        assert ok_res['source_cancelled_synced'] == 1
+        assert ok_res['manual_attention'] >= 2
+
+        # 核对数据库状态：本组仅 8107 入队，同事站 8101 完全未动，8105 已同步为 cancelled
+        subs = {
+            r['order_id']: r['status']
+            for r in db.execute(
+                'SELECT order_id, status FROM phase1b.submissions WHERE order_id=ANY(%s)', (created_oids,)
+            ).fetchall()
+        }
+        assert subs == {oid_ready: 'queued'}
+        assert oid_colleague not in subs
+        assert (
+            db.execute('SELECT status FROM public.orders WHERE id=%s', (oid_src_cancelled,)).fetchone()['status']
+            == 'cancelled'
+        )
+
+        # 核对企微消息：精准发往专属群（绝不发往全部站点公共群），包含自动入队 #8107 及异常单 #8104(客诉待回) / #8106(需换柜号)，不含冷静期 #8102 和延期锁单 #8103
+        assert len(sent_messages) == 1
+        msg_txt = sent_messages[0][1]
+        assert '#8107' in msg_txt and '#8104' in msg_txt and '#8106' in msg_txt
+        assert '#8102' not in msg_txt and '#8103' not in msg_txt and '#8101' not in msg_txt
+
+        # 3. 执行器消费队列送达跨速达；随后立即重跑一轮 auto_push，因无新单且异常单在 12h 去重期内，应零重复刷屏
+        with store.connect() as app_db:
+            for _ in range(40):
+                st = db.execute('SELECT status FROM phase1b.submissions WHERE order_id=%s', (oid_ready,)).fetchone()['status']
+                if st == 'submitted':
+                    break
+                if not worker.push_one(app_db, provider):
+                    break
+        assert (
+            db.execute('SELECT status FROM phase1b.submissions WHERE order_id=%s', (oid_ready,)).fetchone()['status']
+            == 'submitted'
+        )
+
+        sent_messages.clear()
+        with store.connect() as app_db:
+            dedup_res = auto_push.run_auto_push(
+                app_db,
+                provider=provider,
+                inbox_scanner=active_inbox,
+                source_checker=fake_source,
+                wecom_sender=fake_wecom,
+                now=cur_time,
+            )
+        assert dedup_res['enqueued'] == 0 and dedup_res['alerts_sent'] == 0 and not sent_messages
+
+        # 4. 双旦停交缓冲窗验证：圣诞期间自动静默暂停推仓
+        holiday_time = datetime.fromisoformat('2026-12-25T13:25:00+08:00')
+        with store.connect() as app_db:
+            hol_res = auto_push.run_auto_push(app_db, provider=provider, now=holiday_time)
+        assert hol_res['status'] == 'holiday_paused' and hol_res['enqueued'] == 0
+    finally:
+        if created_oids:
+            db.execute("UPDATE phase1b.submissions SET status='blocked' WHERE order_id=ANY(%s) AND status='queued'", (created_oids,))
+            db.execute("UPDATE public.orders SET status='cancelled' WHERE id=ANY(%s) AND status='processing'", (created_oids,))
+        for sid, pf in prev_flags.items():
+            db.execute(
+                'UPDATE phase1b.site_flags SET web_push_enabled=%s, auto_woo_backfill_enabled=%s, auto_push_enabled=%s WHERE site_id=%s',
+                (pf['web_push_enabled'], pf['auto_woo_backfill_enabled'], pf['auto_push_enabled'], sid),
+            )

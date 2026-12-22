@@ -61,6 +61,34 @@ CREATE TABLE IF NOT EXISTS phase1b.site_flags(
 INSERT INTO phase1b.site_flags(site_id,web_push_enabled,auto_woo_backfill_enabled)
  SELECT site_id,site_id IN (2,16,34,39,51,71,72),site_id IN (2,16,34,39,51,71,72)
  FROM phase1a.prefixes ON CONFLICT DO NOTHING;
+DO $$
+BEGIN
+ IF NOT EXISTS (
+   SELECT 1 FROM information_schema.columns
+   WHERE table_schema='phase1b' AND table_name='site_flags' AND column_name='auto_push_enabled'
+ ) THEN
+   ALTER TABLE phase1b.site_flags ADD COLUMN auto_push_enabled boolean NOT NULL DEFAULT false;
+   UPDATE phase1b.site_flags SET auto_push_enabled = (site_id IN (2,16,34,39,51,71,72));
+ END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS phase1b.customer_holds(
+ hold_key text PRIMARY KEY,
+ hold_until date NOT NULL,
+ reason text NOT NULL DEFAULT '',
+ released boolean NOT NULL DEFAULT false,
+ created_at timestamptz NOT NULL DEFAULT now(),
+ updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO phase1b.customer_holds(hold_key,hold_until,reason,released)
+ VALUES('strefa23729','2099-12-31','历史旧仓保护单永久禁推捷克02仓',false)
+ ON CONFLICT(hold_key) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS phase1b.alert_dedup(
+ dedup_key text PRIMARY KEY,
+ state_hash text NOT NULL,
+ sent_at timestamptz NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS phase1b.batches(
  id uuid PRIMARY KEY, operator_id bigint NOT NULL, payload_hash text NOT NULL,
@@ -112,7 +140,8 @@ CREATE OR REPLACE VIEW phase1b.sites WITH (security_barrier=true) AS
  SELECT f.site_id,p.prefix,p.domain,s.url,f.web_push_enabled,f.auto_woo_backfill_enabled,
         cfg.enabled AND cfg.app_verified AND w.is_active AND w.code='CZ02'
         AND coalesce(s.api_status,'')<>'archived'
-        AND coalesce(s.consumer_key,'')<>'' AND coalesce(s.consumer_secret,'')<>'' AS ready
+        AND coalesce(s.consumer_key,'')<>'' AND coalesce(s.consumer_secret,'')<>'' AS ready,
+        f.auto_push_enabled
  FROM phase1b.site_flags f JOIN phase1a.prefixes p USING(site_id)
  JOIN public.sites s ON s.id=p.site_id AND s.country='PL' AND s.url='https://'||p.domain
  JOIN phase1a.settings cfg ON cfg.tenant='907-2' AND cfg.warehouse_id=11
@@ -120,7 +149,8 @@ CREATE OR REPLACE VIEW phase1b.sites WITH (security_barrier=true) AS
 CREATE OR REPLACE VIEW phase1b.all_prefixes WITH (security_barrier=true) AS
  SELECT p.site_id,p.prefix,p.domain,
         coalesce(f.web_push_enabled,false) AS web_push_enabled,
-        coalesce(f.auto_woo_backfill_enabled,false) AS auto_woo_backfill_enabled
+        coalesce(f.auto_woo_backfill_enabled,false) AS auto_woo_backfill_enabled,
+        coalesce(f.auto_push_enabled,false) AS auto_push_enabled
  FROM phase1a.prefixes p LEFT JOIN phase1b.site_flags f USING(site_id);
 CREATE OR REPLACE VIEW phase1b.receipts AS
  SELECT r.order_id,r.tracking,r.reference,r.woo_id,r.source,
@@ -165,18 +195,22 @@ REVOKE ALL ON FUNCTION phase1b.on_receipt() FROM PUBLIC;
 CREATE OR REPLACE TRIGGER phase1b_after_receipt AFTER INSERT ON phase1a.receipts
  FOR EACH ROW EXECUTE FUNCTION phase1b.on_receipt();
 
+DROP FUNCTION IF EXISTS phase1b.configure_site(bigint,bigint,text,boolean,boolean);
 CREATE OR REPLACE FUNCTION phase1b.configure_site(
- p_operator_id bigint, p_site_id bigint, p_prefix text, p_web_push boolean, p_auto_backfill boolean
+ p_operator_id bigint, p_site_id bigint, p_prefix text, p_web_push boolean, p_auto_backfill boolean,
+ p_auto_push boolean DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE
  v_site record;
  v_existing record;
+ v_prev_flag record;
  v_conflict record;
  v_prefix text := lower(btrim(coalesce(p_prefix,'')));
  v_domain text;
  v_push boolean := coalesce(p_web_push,false);
  v_backfill boolean := coalesce(p_auto_backfill,false);
+ v_auto_push boolean;
 BEGIN
  PERFORM pg_advisory_xact_lock(9072,601), pg_advisory_xact_lock(9072,602), pg_advisory_xact_lock(9072,603);
  IF p_operator_id IS NULL OR p_operator_id IN (10,11,18)
@@ -189,8 +223,14 @@ BEGIN
    RAISE EXCEPTION '站点不存在或已移除归档';
  END IF;
 
+ SELECT auto_push_enabled INTO v_prev_flag FROM phase1b.site_flags WHERE site_id=p_site_id;
+ v_auto_push := coalesce(p_auto_push, v_prev_flag.auto_push_enabled, false);
+ IF v_auto_push THEN
+   v_push := true;
+ END IF;
+
  SELECT site_id,prefix,domain INTO v_existing FROM phase1a.prefixes WHERE site_id=p_site_id;
- IF NOT FOUND AND v_prefix='' AND NOT v_push AND NOT v_backfill THEN
+ IF NOT FOUND AND v_prefix='' AND NOT v_push AND NOT v_backfill AND NOT v_auto_push THEN
    RETURN jsonb_build_object('configured',false);
  END IF;
 
@@ -200,14 +240,14 @@ BEGIN
  IF coalesce(v_site.url,'') !~ '^https://[^/[:space:]]+$' THEN
    RAISE EXCEPTION '站点 URL 必须为标准 https:// 主域名（不含末尾斜杠或子路径）';
  END IF;
- IF (v_push OR v_backfill) AND (coalesce(btrim(v_site.consumer_key),'')='' OR coalesce(btrim(v_site.consumer_secret),'')='') THEN
+ IF (v_push OR v_backfill OR v_auto_push) AND (coalesce(btrim(v_site.consumer_key),'')='' OR coalesce(btrim(v_site.consumer_secret),'')='') THEN
    RAISE EXCEPTION '开启捷克 02 仓前请先填写站点的 Consumer Key 与 Consumer Secret';
  END IF;
  v_domain := regexp_replace(v_site.url,'^https://','');
 
  IF FOUND THEN
    IF v_prefix<>'' AND v_prefix<>v_existing.prefix THEN
-     RAISE EXCEPTION '该站已绑定跨速达单号前缀 %，为防止历史及在途仓单断链禁止修改前缀；如需停用请关闭下方两个开关',v_existing.prefix;
+     RAISE EXCEPTION '该站已绑定跨速达单号前缀 %，为防止历史及在途仓单断链禁止修改前缀；如需停用请关闭下方开关',v_existing.prefix;
    END IF;
    v_prefix := v_existing.prefix;
    IF v_existing.domain<>v_domain THEN
@@ -230,32 +270,34 @@ BEGIN
    INSERT INTO phase1a.prefixes(prefix,site_id,domain) VALUES(v_prefix,p_site_id,v_domain);
  END IF;
 
- INSERT INTO phase1b.site_flags(site_id,web_push_enabled,auto_woo_backfill_enabled,changed_at,changed_by)
- VALUES(p_site_id,v_push,v_backfill,now(),'uid:'||p_operator_id::text)
+ INSERT INTO phase1b.site_flags(site_id,web_push_enabled,auto_woo_backfill_enabled,auto_push_enabled,changed_at,changed_by)
+ VALUES(p_site_id,v_push,v_backfill,v_auto_push,now(),'uid:'||p_operator_id::text)
  ON CONFLICT(site_id) DO UPDATE SET
    web_push_enabled=excluded.web_push_enabled,
    auto_woo_backfill_enabled=excluded.auto_woo_backfill_enabled,
+   auto_push_enabled=excluded.auto_push_enabled,
    changed_at=now(),
    changed_by=excluded.changed_by;
 
  INSERT INTO phase1b.audit(operator_id,action,details)
  VALUES(p_operator_id,'网页自助配置站点前缀与开关',jsonb_build_object(
    'site_id',p_site_id,'domain',v_domain,'prefix',v_prefix,
-   'web_push_enabled',v_push,'auto_woo_backfill_enabled',v_backfill));
+   'web_push_enabled',v_push,'auto_woo_backfill_enabled',v_backfill,'auto_push_enabled',v_auto_push));
 
  RETURN jsonb_build_object(
    'configured',true,'site_id',p_site_id,'domain',v_domain,'prefix',v_prefix,
-   'web_push_enabled',v_push,'auto_woo_backfill_enabled',v_backfill);
+   'web_push_enabled',v_push,'auto_woo_backfill_enabled',v_backfill,'auto_push_enabled',v_auto_push);
 END $$;
-REVOKE ALL ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean) FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync;
+REVOKE ALL ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean,boolean) FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync;
 
 REVOKE ALL ON ALL TABLES IN SCHEMA phase1b FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync,woo_analysis_app;
 GRANT USAGE ON SCHEMA phase1b TO woo_analysis_app;
 GRANT SELECT ON phase1b.sites,phase1b.all_prefixes,phase1b.holds,phase1b.receipts,phase1b.allocations TO woo_analysis_app;
-GRANT EXECUTE ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean) TO woo_analysis_app;
+GRANT EXECUTE ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean,boolean) TO woo_analysis_app;
 GRANT SELECT,INSERT ON phase1b.batches TO woo_analysis_app;
 GRANT SELECT,INSERT,UPDATE ON phase1b.submissions TO woo_analysis_app;
 GRANT SELECT,UPDATE(status,attempts,next_attempt_at,updated_at,message,method,verify_only) ON phase1b.woo_backfill_jobs TO woo_analysis_app;
+GRANT SELECT,INSERT,UPDATE,DELETE ON phase1b.customer_holds,phase1b.alert_dedup TO woo_analysis_app;
 GRANT INSERT ON phase1b.audit TO woo_analysis_app;
 DO $$
 BEGIN

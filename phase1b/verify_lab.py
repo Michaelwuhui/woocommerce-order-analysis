@@ -93,7 +93,7 @@ def setup(env, db):
 
 
 def check_rollback(env, db):
-    tables = ['site_flags', 'submissions', 'batches', 'woo_backfill_jobs', 'audit']
+    tables = ['site_flags', 'submissions', 'batches', 'woo_backfill_jobs', 'customer_holds', 'alert_dedup', 'audit']
 
     def snapshot(schema):
         return [db.execute(f'SELECT * FROM {schema}.{table} ORDER BY 1,2').fetchall() for table in tables]

@@ -126,12 +126,18 @@ def site_config():
     if not isinstance(data, dict) or not isinstance(data.get('site_id'), int):
         return jsonify(error='请提供有效的站点编号与配置参数'), 400
     try:
+        auto_push = (
+            store._as_bool(data.get('auto_push_enabled'))
+            if 'auto_push_enabled' in data
+            else None
+        )
         res = store.apply_site_config(
             int(current_user.id),
             int(data['site_id']),
             data.get('prefix', ''),
             store._as_bool(data.get('web_push_enabled')),
             store._as_bool(data.get('auto_woo_backfill_enabled')),
+            auto_push,
         )
         return jsonify(success=True, cz02=res)
     except store.Denied:

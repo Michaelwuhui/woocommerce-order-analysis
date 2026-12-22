@@ -34,7 +34,14 @@ def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=Non
                 o, now=now, duplicate=oid in duplicate, replacement=fixes.get(oid)
             )
             version = digest(
-                [payload, {k: v for k, v in o.items() if k not in ('submission', 'auto_woo_backfill_enabled')}]
+                [
+                    payload,
+                    {
+                        k: v
+                        for k, v in o.items()
+                        if k not in ('submission', 'auto_woo_backfill_enabled', 'auto_push_enabled')
+                    },
+                ]
             )
             private[oid] = dict(
                 payload=payload,

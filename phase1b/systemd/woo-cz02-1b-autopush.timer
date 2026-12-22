@@ -1,0 +1,11 @@
+[Unit]
+Description=每日双班定时执行捷克 02 仓全自动推仓（北京时间 13:25 与 21:30）
+
+[Timer]
+OnCalendar=*-*-* 13:25:00 Asia/Shanghai
+OnCalendar=*-*-* 21:30:00 Asia/Shanghai
+Persistent=true
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

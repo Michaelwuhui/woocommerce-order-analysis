@@ -263,7 +263,7 @@ def _as_bool(val):
 
 def precheck_site_config(user, site_id, country, url, ck, cs, data):
     if not isinstance(data, dict) or not any(
-        k in data for k in ('cz02_prefix', 'cz02_web_push', 'cz02_auto_backfill')
+        k in data for k in ('cz02_prefix', 'cz02_web_push', 'cz02_auto_backfill', 'cz02_auto_push')
     ):
         return None
     if not db_backend.is_postgres_backend():
@@ -275,7 +275,8 @@ def precheck_site_config(user, site_id, country, url, ck, cs, data):
     ):
         raise Denied()
     prefix = str(data.get('cz02_prefix') or '').strip().lower()
-    web_push = _as_bool(data.get('cz02_web_push'))
+    auto_push = _as_bool(data.get('cz02_auto_push')) if 'cz02_auto_push' in data else None
+    web_push = _as_bool(data.get('cz02_web_push')) or bool(auto_push)
     auto_backfill = _as_bool(data.get('cz02_auto_backfill'))
 
     with connect() as db:
@@ -283,25 +284,26 @@ def precheck_site_config(user, site_id, country, url, ck, cs, data):
             return None
         all_rows = db.execute('SELECT * FROM phase1b.all_prefixes').fetchall()
         existing = next((r for r in all_rows if site_id and int(r['site_id']) == int(site_id)), None)
-        if not existing and not prefix and not web_push and not auto_backfill:
+        if not existing and not prefix and not web_push and not auto_backfill and not auto_push:
             return None
         if str(country or '').strip().upper() != 'PL':
             if existing:
-                if web_push or auto_backfill:
+                if web_push or auto_backfill or auto_push:
                     raise Blocked('仅波兰 (PL) 站点可开启捷克 02 仓推单与回填')
-                return existing['prefix'], False, False
+                return existing['prefix'], False, False, False
             raise Blocked('仅波兰 (PL) 站点支持绑定捷克 02 仓')
         clean_url = str(url or '').strip().rstrip('/')
         if not re.fullmatch(r'https://[^/\s]+', clean_url):
             raise Blocked('启用捷克 02 仓的站点 URL 必须以 https:// 开头且不含子路径')
-        if (web_push or auto_backfill) and (not str(ck or '').strip() or not str(cs or '').strip()):
+        if (web_push or auto_backfill or auto_push) and (not str(ck or '').strip() or not str(cs or '').strip()):
             raise Blocked('开启捷克 02 仓前请填写完整的 Consumer Key 与 Consumer Secret')
         if existing:
             if prefix and prefix != existing['prefix']:
                 raise Blocked(
                     f"该站已绑定跨速达单号前缀 {existing['prefix']}，为防止历史及在途仓单断链禁止修改前缀；如需停用请关闭开关"
                 )
-            return existing['prefix'], web_push, auto_backfill
+            resolved_auto = existing.get('auto_push_enabled', False) if auto_push is None else bool(auto_push)
+            return existing['prefix'], (web_push or resolved_auto), auto_backfill, resolved_auto
         if not _PREFIX_RE.fullmatch(prefix):
             raise Blocked('请填写 2~36 位小写字母或数字作为跨速达单号前缀（不能为纯数字）')
         for other in all_rows:
@@ -314,17 +316,24 @@ def precheck_site_config(user, site_id, country, url, ck, cs, data):
                 raise Blocked(
                     f"单号前缀 {prefix} 与现有站点 {other['domain']}（前缀 {op}）冲突或存在数字后缀歧义，请改用纯字母结尾前缀（如 {prefix}pl）"
                 )
-        return prefix, web_push, auto_backfill
+        return prefix, web_push, auto_backfill, bool(auto_push)
 
 
-def apply_site_config(uid, site_id, prefix, web_push, auto_backfill):
+def apply_site_config(uid, site_id, prefix, web_push, auto_backfill, auto_push=None):
     if not uid or int(uid) in FROZEN_LEGACY_PARTNER_USER_IDS:
         raise Denied()
     with connect() as db:
         try:
             row = db.execute(
-                'SELECT phase1b.configure_site(%s, %s, %s, %s, %s) AS res',
-                (int(uid), int(site_id), str(prefix or '').strip().lower(), bool(web_push), bool(auto_backfill)),
+                'SELECT phase1b.configure_site(%s, %s, %s, %s, %s, %s) AS res',
+                (
+                    int(uid),
+                    int(site_id),
+                    str(prefix or '').strip().lower(),
+                    bool(web_push),
+                    bool(auto_backfill),
+                    None if auto_push is None else bool(auto_push),
+                ),
             ).fetchone()
             db.commit()
             return row['res']

@@ -1,0 +1,22 @@
+[Unit]
+Description=捷克 02 仓定时全自动推仓与异常单企微提醒
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+WorkingDirectory=/www/wwwroot/woo-analysis
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/woo-analysis/woo-analysis.env
+EnvironmentFile=-/etc/woo-analysis/order-notification.env
+LoadCredential=cz02-salt:/etc/woo-cz02-1a/salt
+ExecStart=/www/wwwroot/woo-analysis/venv/bin/python -B -m phase1b.auto_push
+TimeoutStartSec=10min
+NoNewPrivileges=false
+PrivateTmp=true
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
