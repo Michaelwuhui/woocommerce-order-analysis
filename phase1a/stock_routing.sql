@@ -224,6 +224,16 @@ BEGIN
      AND (quantity <> 0 OR lock_quantity <> 0 OR available_quantity <> 0);
   GET DIAGNOSTICS zeroed = ROW_COUNT;
 
+  -- 刷新全量快照中持续未出现且已归零商品的同步确认时间，防止下游库存推送将持续 0 库存误判为同步断更超时。
+  UPDATE public.oms_external_stock
+     SET synced_at = now_txt
+   WHERE warehouse_id = cfg.warehouse_id
+     AND NOT (sku_barcode = ANY(seen))
+     AND quantity = 0
+     AND lock_quantity = 0
+     AND available_quantity = 0
+     AND coalesce(synced_at, '') <> now_txt;
+
   -- Queue an automatic shortage replan if any open shortage order now has positive CZ02 stock.
   IF EXISTS (
     SELECT 1
