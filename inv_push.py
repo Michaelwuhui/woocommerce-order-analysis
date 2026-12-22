@@ -587,6 +587,11 @@ def _put_unmanaged_stock_status(api_url, ck, cs, product_id, variation_id, stock
     )
     if error:
         return False, error
+    # 同步写入 Multisite 子站 wcms_stock_* 元数据，防止子站保存钩子用旧克隆元数据反向覆盖刚写入的 stock_status
+    payload["meta_data"] = [
+        {"key": "wcms_stock_manage", "value": "no"},
+        {"key": "wcms_stock_status", "value": stock_status},
+    ]
     try:
         response = req.put(
             _resource_url(api_url, product_id, variation_id),
@@ -629,6 +634,11 @@ def _put_unmanaged_stock(api_url, ck, cs, product_id, variation_id, qty):
     )
     if error:
         return False, error
+    payload["meta_data"] = [
+        {"key": "wcms_stock_manage", "value": "yes"},
+        {"key": "wcms_stock_qty", "value": str(int(qty))},
+        {"key": "wcms_stock_status", "value": "instock" if int(qty) > 0 else "outofstock"},
+    ]
     try:
         response = req.put(
             _resource_url(api_url, product_id, variation_id),
