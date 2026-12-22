@@ -30,7 +30,7 @@ from inv_common import (
 inv_push_bp = Blueprint("inv_push", __name__)
 
 SYNC_MODES = {"off", "observe", "live", "paused"}
-ALLOCATION_STRATEGIES = {"quota", "mirror"}
+ALLOCATION_STRATEGIES = {"quota", "mirror", "status_only"}
 DEFAULT_SYNC_CONFIG = {
     "mode": "off",
     "interval_minutes": 15,
@@ -53,6 +53,16 @@ def _table_exists(conn, name):
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
         ).fetchone()
     )
+
+
+def _pg_relation_exists(conn, qualified_name):
+    """在 PostgreSQL 后端下安全检查跨模式表或视图（如 phase1b.submissions）是否存在。"""
+    if not getattr(sqlite3, "is_postgres_backend", lambda: False)():
+        return False
+    row = conn.execute(
+        "SELECT to_regclass(?) IS NOT NULL AS ok", (qualified_name,)
+    ).fetchone()
+    return bool(row and row["ok"])
 
 
 def _table_columns(conn, name):
@@ -134,6 +144,83 @@ def _serving_warehouses(conn, market):
     return sorted(result, key=lambda row: row["warehouse_id"])
 
 
+def _unsubmitted_external_reserved_sku(conn, sku_id, external_ids):
+    """计算已分配到外部 WMS、但尚未推送到外部仓锁库的本地待发单占用数量（防尾货超卖且不与远端锁库重复扣减）。"""
+    if not external_ids:
+        return 0
+    if not (_table_exists(conn, "oms_fulfillments") and _table_exists(conn, "oms_fulfillment_items")):
+        return 0
+    marks = ",".join("?" * len(external_ids))
+    clauses = [
+        "fi.sku_id=?",
+        f"f.warehouse_id IN ({marks})",
+        "f.status IN ('planned','ready_to_pick','ready_to_submit','manual_hold')",
+    ]
+    if _table_exists(conn, "orders"):
+        clauses.append(
+            "EXISTS (SELECT 1 FROM orders o WHERE o.id=f.order_id "
+            "AND o.status IN ('processing','on-hold','offline','partial-shipped'))"
+        )
+    if _table_exists(conn, "shipping_logs"):
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM shipping_logs sl WHERE sl.order_id=f.order_id)"
+        )
+    if _pg_relation_exists(conn, "phase1b.submissions"):
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM phase1b.submissions sub "
+            "WHERE sub.order_id=f.order_id "
+            "AND sub.status IN ('submitting','submitted','unknown_outcome','outbound'))"
+        )
+    if _pg_relation_exists(conn, "phase1b.receipts"):
+        clauses.append(
+            "NOT EXISTS (SELECT 1 FROM phase1b.receipts rec WHERE rec.order_id=f.order_id)"
+        )
+    sql = f"""SELECT COALESCE(SUM(
+                 CASE WHEN fi.allocated_qty - COALESCE(fi.fulfilled_qty,0) - COALESCE(fi.cancelled_qty,0) > 0
+                      THEN fi.allocated_qty - COALESCE(fi.fulfilled_qty,0) - COALESCE(fi.cancelled_qty,0)
+                      ELSE 0 END
+               ),0) AS local_reserved
+              FROM oms_fulfillments f
+              JOIN oms_fulfillment_items fi ON fi.fulfillment_id=f.id
+              WHERE {' AND '.join(clauses)}"""
+    row = conn.execute(sql, [sku_id] + list(external_ids)).fetchone()
+    return max(0, int((row["local_reserved"] if row else 0) or 0))
+
+
+def _scoped_active_mappings(conn, site_id, warehouses):
+    """返回站点当前活跃数量服务仓纳管的有效商品映射；自动跳过仅归属已停用旧仓/人工合作仓的历史映射。"""
+    maps = conn.execute(
+        """SELECT m.*,k.sku_code,k.name AS sku_name
+           FROM inv_site_sku_map m JOIN inv_skus k ON k.id=m.sku_id
+           WHERE m.site_id=? AND m.is_active=1""",
+        (site_id,),
+    ).fetchall()
+    if not maps or not warehouses or not _table_exists(conn, "oms_sku_warehouses"):
+        return maps
+    active_ids = [int(row["warehouse_id"]) for row in warehouses]
+    marks = ",".join("?" * len(active_ids))
+    filtered = []
+    for mapping in maps:
+        sid = mapping["sku_id"]
+        in_active = conn.execute(
+            f"SELECT 1 FROM oms_sku_warehouses WHERE sku_id=? AND warehouse_id IN ({marks}) AND is_enabled=1",
+            [sid] + active_ids,
+        ).fetchone()
+        if in_active:
+            filtered.append(mapping)
+            continue
+        in_other = conn.execute(
+            f"SELECT 1 FROM oms_sku_warehouses WHERE sku_id=? AND warehouse_id NOT IN ({marks})",
+            [sid] + active_ids,
+        ).fetchone()
+        if in_other:
+            # 明确归属已停用历史仓或非数量人工合作仓，不纳入当前数量仓同步，避免误改旧款商品
+            continue
+        # 从未绑定过任何仓库的孤儿映射保留，以便就绪检查提示缺失库存数据源
+        filtered.append(mapping)
+    return filtered
+
+
 def _available_sku(conn, sku_id, warehouses):
     available = 0
     local_ids = [row["warehouse_id"] for row in warehouses if row["authority"] == "local"]
@@ -164,7 +251,9 @@ def _available_sku(conn, sku_id, warehouses):
                 FROM oms_external_stock WHERE sku_id=? AND warehouse_id IN ({marks})""",
             [sku_id] + external_ids,
         ).fetchone()
-        available += max(0, int(row["available"] or 0))
+        ext_avail = max(0, int(row["available"] or 0))
+        local_pending = _unsubmitted_external_reserved_sku(conn, sku_id, external_ids)
+        available += max(0, ext_avail - local_pending)
     return available
 
 
@@ -223,14 +312,11 @@ def compute_site_stock(conn, site_id, use_sync_strategy=False):
     market = (site["country"] or "").upper()
     warehouses = _serving_warehouses(conn, market)
     warehouse_ids = [row["warehouse_id"] for row in warehouses]
-    maps = conn.execute(
-        """SELECT m.*,k.sku_code,k.name AS sku_name
-           FROM inv_site_sku_map m JOIN inv_skus k ON k.id=m.sku_id
-           WHERE m.site_id=? AND m.is_active=1""",
-        (site_id,),
-    ).fetchall()
+    maps = _scoped_active_mappings(conn, site_id, warehouses)
     config = get_site_sync_config(conn, site_id)
-    use_quota = use_sync_strategy and config["allocation_strategy"] == "quota"
+    strategy = config["allocation_strategy"] if use_sync_strategy else "mirror"
+    use_quota = strategy == "quota"
+    use_status_only = strategy == "status_only"
     country_cache = {market: tuple(warehouse_ids)}
     out = []
     for mapping in maps:
@@ -248,26 +334,34 @@ def compute_site_stock(conn, site_id, use_sync_strategy=False):
             )
             distributable = max(0, pool_available - safety_stock)
             allocated = _weighted_share(distributable, participants, site_id)
+        elif use_status_only:
+            safety_stock = max(0, int(config.get("safety_stock") or 0))
+            allocated = max(0, pool_available - safety_stock)
         qty_per_item = int(mapping["qty_per_item"] or 1)
-        out.append(
-            {
-                "site_id": int(site_id),
-                "source": site["url"],
-                "market": market,
-                "wc_product_id": mapping["wc_product_id"],
-                "wc_variation_id": mapping["wc_variation_id"] or 0,
-                "sku_id": mapping["sku_id"],
-                "sku_code": mapping["sku_code"],
-                "sku_name": mapping["sku_name"],
-                "qty_per_item": qty_per_item,
-                "available_sku": pool_available,
-                "allocated_sku": allocated,
-                "publishable": allocated // qty_per_item,
-                "allocation_strategy": "quota" if use_quota else "mirror",
-                "allocation_participants": participant_count,
-                "serving_warehouses": warehouse_ids,
-            }
-        )
+        publishable = allocated // qty_per_item
+        entry = {
+            "site_id": int(site_id),
+            "source": site["url"],
+            "market": market,
+            "wc_product_id": mapping["wc_product_id"],
+            "wc_variation_id": mapping["wc_variation_id"] or 0,
+            "sku_id": mapping["sku_id"],
+            "sku_code": mapping["sku_code"],
+            "sku_name": mapping["sku_name"],
+            "qty_per_item": qty_per_item,
+            "available_sku": pool_available,
+            "allocated_sku": allocated,
+            "publishable": publishable,
+            "allocation_strategy": (
+                "quota" if use_quota else ("status_only" if use_status_only else "mirror")
+            ),
+            "allocation_participants": participant_count,
+            "serving_warehouses": warehouse_ids,
+        }
+        if use_status_only:
+            entry["sync_field_mode"] = "status_only"
+            entry["desired_stock_status"] = "instock" if publishable > 0 else "outofstock"
+        out.append(entry)
     return out
 
 
@@ -300,10 +394,7 @@ def site_sync_readiness(conn, site_id, for_live=False):
         return {"ready": False, "errors": ["站点连接已删除，不能继续同步库存"], "warnings": []}
     market = (site["country"] or "").upper()
     warehouses = _serving_warehouses(conn, market)
-    maps = conn.execute(
-        "SELECT sku_id FROM inv_site_sku_map WHERE site_id=? AND is_active=1",
-        (site_id,),
-    ).fetchall()
+    maps = _scoped_active_mappings(conn, site_id, warehouses)
     if not maps:
         errors.append("没有已启用的 SKU 映射")
     if not warehouses:
@@ -320,18 +411,19 @@ def site_sync_readiness(conn, site_id, for_live=False):
         row["warehouse_id"] for row in warehouses if row["authority"] == "external_wms"
     ]
     external_columns = _table_columns(conn, "oms_external_stock")
-    if external_ids and {"source_updated_at", "synced_at"}.issubset(external_columns):
+    scoped_sku_ids = sorted({int(row["sku_id"]) for row in maps})
+    if external_ids and scoped_sku_ids and {"source_updated_at", "synced_at"}.issubset(external_columns):
         freshness = max(
             5, _setting_int(conn, "inv_auto_push_external_freshness_minutes", 180)
         )
         marks = ",".join("?" * len(external_ids))
+        sku_marks = ",".join("?" * len(scoped_sku_ids))
         stale = conn.execute(
             f"""SELECT COUNT(*) AS n FROM oms_external_stock
-                WHERE warehouse_id IN ({marks}) AND sku_id IN
-                    (SELECT sku_id FROM inv_site_sku_map WHERE site_id=? AND is_active=1)
+                WHERE warehouse_id IN ({marks}) AND sku_id IN ({sku_marks})
                   AND (COALESCE(source_updated_at,synced_at) IS NULL
                        OR datetime(COALESCE(source_updated_at,synced_at)) < datetime('now',?))""",
-            external_ids + [site_id, f"-{freshness} minutes"],
+            external_ids + scoped_sku_ids + [f"-{freshness} minutes"],
         ).fetchone()["n"]
         if stale:
             errors.append(f"{stale} 条外部 WMS 库存超过 {freshness} 分钟未更新")
@@ -459,7 +551,58 @@ def _get_stock_state(api_url, ck, cs, product_id, variation_id):
         quantity = int(payload.get("stock_quantity") or 0)
     except (TypeError, ValueError):
         quantity = 0
-    return {"manage_stock": bool(payload.get("manage_stock")), "stock_quantity": quantity}, None
+    return {
+        "manage_stock": bool(payload.get("manage_stock")),
+        "stock_quantity": quantity,
+        "stock_status": str(payload.get("stock_status") or "").strip().lower(),
+    }, None
+
+
+def _put_stock_status(api_url, ck, cs, product_id, variation_id, stock_status, write_check=None):
+    """按仅状态模式更新独立站商品或变体的在售/售罄状态（不开启 Woo 数量管理、不暴露仓库具体库存数字）。"""
+    from stock_sync_guard import legacy_write
+    from stock_sync_common import SyncError
+    try:
+        with legacy_write(
+            _resource_url(api_url, product_id, variation_id),
+            {"manage_stock": False, "stock_status": stock_status},
+        ):
+            if write_check:
+                error = write_check()
+                if error:
+                    return False, error
+            return _put_unmanaged_stock_status(
+                api_url, ck, cs, product_id, variation_id, stock_status
+            )
+    except SyncError as exc:
+        return False, f"{exc.code}: {exc}"
+
+
+def _put_unmanaged_stock_status(api_url, ck, cs, product_id, variation_id, stock_status):
+    import requests as req
+    from app import _build_product_update_payload, _parse_wc_response
+
+    payload, error = _build_product_update_payload(
+        {"manage_stock": False, "stock_status": stock_status}
+    )
+    if error:
+        return False, error
+    try:
+        response = req.put(
+            _resource_url(api_url, product_id, variation_id),
+            auth=(ck, cs),
+            json=payload,
+            timeout=90,
+            headers={
+                "User-Agent": "WooCommerce API Client-Python/3.0.0",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+    except req.RequestException as exc:
+        return False, f"写入 Woo 库存状态失败: {exc}"
+    _payload, error = _parse_wc_response(response)
+    return error is None, error
 
 
 def _put_stock(api_url, ck, cs, product_id, variation_id, qty, write_check=None):
@@ -514,6 +657,37 @@ def _sync_one_stock(api_url, ck, cs, item, only_changed=True, write_check=None):
     )
     if error:
         return "error", None, None, error
+    if item.get("sync_field_mode") == "status_only":
+        desired_status = item.get("desired_stock_status") or (
+            "instock" if int(item["publishable"]) > 0 else "outofstock"
+        )
+        before_status = str(before.get("stock_status") or "").strip().lower()
+        prev_flag = 1 if before_status == "instock" else 0
+        desired_flag = 1 if desired_status == "instock" else 0
+        if only_changed and (not before["manage_stock"]) and before_status == desired_status:
+            return "unchanged", prev_flag, desired_flag, None
+        write_ok, write_error = _put_stock_status(
+            api_url, ck, cs, item["wc_product_id"], item["wc_variation_id"], desired_status,
+            **({"write_check": write_check} if write_check else {}),
+        )
+        if write_check:
+            error = write_check()
+            if error:
+                return "error", prev_flag, None, error
+        after, readback_error = _get_stock_state(
+            api_url, ck, cs, item["wc_product_id"], item["wc_variation_id"]
+        )
+        after_status = str((after or {}).get("stock_status") or "").strip().lower()
+        if after and (not after["manage_stock"]) and after_status == desired_status:
+            return "ok", prev_flag, desired_flag, None
+        if readback_error:
+            detail = f"{write_error or '写入结果未知'}；回读失败: {readback_error}"
+        elif write_ok:
+            detail = f"写入后回读不一致，期望 {desired_status}，实际 {after_status or 'unknown'}"
+        else:
+            detail = write_error or "Woo 库存状态写入失败"
+        return "error", prev_flag, (1 if after_status == "instock" else 0) if after else None, detail
+
     desired = int(item["publishable"])
     previous = int(before["stock_quantity"])
     if only_changed and before["manage_stock"] and previous == desired:

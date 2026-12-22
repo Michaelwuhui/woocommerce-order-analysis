@@ -2732,7 +2732,7 @@ def up_021(conn):
                                    CHECK(mode IN ('off','observe','live','paused')),
             interval_minutes       INTEGER NOT NULL DEFAULT 15 CHECK(interval_minutes >= 5),
             allocation_strategy    TEXT NOT NULL DEFAULT 'quota'
-                                   CHECK(allocation_strategy IN ('quota','mirror')),
+                                   CHECK(allocation_strategy IN ('quota','mirror','status_only')),
             allocation_weight      INTEGER NOT NULL DEFAULT 1 CHECK(allocation_weight >= 1),
             safety_stock           INTEGER NOT NULL DEFAULT 0 CHECK(safety_stock >= 0),
             failure_threshold      INTEGER NOT NULL DEFAULT 3 CHECK(failure_threshold >= 1),

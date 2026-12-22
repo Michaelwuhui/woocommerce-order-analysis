@@ -18,7 +18,7 @@
   <div class="alert alert-dark border-secondary text-white-50 small py-2">
     <i class="bi bi-shield-check me-1"></i>
     <b class="text-light">观察</b>只计算和记录，不修改 WooCommerce；
-    <b class="text-light">正式</b>只写 manage_stock / stock_quantity，并在每次写入后回读确认。
+    <b class="text-light">正式</b>按所选策略写入库存数量或仅同步在售/售罄状态，并在每次写入后回读确认。
     站点负责人只看到授权站点；只有库存操作权限可改本站配置，批量和全局开关仅限超级管理员。
   </div>
 
@@ -178,7 +178,8 @@ function renderConfigs(){
       +'<td><input class="form-control form-control-sm bg-dark text-white border-secondary cfg-interval" type="number" min="5" max="1440" value="'+s.interval_minutes+'" '+disabled+' style="width:78px"><span class="small text-white-50">分钟</span></td>'
       +'<td><select class="form-select form-select-sm bg-dark text-white border-secondary cfg-strategy" '+disabled+'>'
       +'<option value="quota" '+(s.allocation_strategy==='quota'?'selected':'')+'>按权重配额</option>'
-      +'<option value="mirror" '+(s.allocation_strategy==='mirror'?'selected':'')+'>镜像（不推荐）</option></select>'
+      +'<option value="status_only" '+(s.allocation_strategy==='status_only'?'selected':'')+'>仅在售/售罄状态（推荐多站共享）</option>'
+      +'<option value="mirror" '+(s.allocation_strategy==='mirror'?'selected':'')+'>镜像数量（不推荐）</option></select>'
       +'<div class="input-group input-group-sm mt-1" style="width:112px"><span class="input-group-text bg-dark text-white-50">权重</span>'
       +'<input class="form-control bg-dark text-white border-secondary cfg-weight" type="number" min="1" max="1000" value="'+s.allocation_weight+'" '+disabled+'></div></td>'
       +'<td><input class="form-control form-control-sm bg-dark text-white border-secondary cfg-safety" type="number" min="0" value="'+s.safety_stock+'" '+disabled+' style="width:78px"></td>'

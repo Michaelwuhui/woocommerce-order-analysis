@@ -61,7 +61,9 @@ def snapshot(c, mapping, site):
                 if age < -60 or age > int(config.get('stock_sync_freshness_seconds', 10800)):
                     source['error'] = 'EXTERNAL_STOCK_STALE'
                 else:
-                    source['available'] = stock[0]['available_quantity']
+                    from inv_push import _unsubmitted_external_reserved_sku
+                    local_pending = _unsubmitted_external_reserved_sku(c, mapping['sku_id'], [w['id']])
+                    source['available'] = max(0, int(stock[0]['available_quantity'] or 0) - local_pending)
         elif authority == 'manual_partner':
             source['status'] = 'unknown'
         else:
