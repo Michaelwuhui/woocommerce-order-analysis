@@ -48,14 +48,14 @@ def test_switches_and_minimum_privileges(db):
     toggle('4', 'on', 'keep')
     assert 4 not in enabled()
     toggle('all', 'on', 'on')
-    assert len(enabled()) == 18
+    assert len(enabled()) == 20
     db.execute(
         'UPDATE phase1b.site_flags SET web_push_enabled=false,auto_woo_backfill_enabled=false '
         'WHERE site_id NOT IN (2,16,34,39,51,71,72)'
     )
     with db.transaction():
         db.execute('SET LOCAL ROLE woo_cz02_sync')
-        assert db.execute('SELECT count(id) n FROM public.sites').fetchone()['n'] == 18
+        assert db.execute('SELECT count(id) n FROM public.sites').fetchone()['n'] == 20
         for target in (
             'SELECT consumer_secret FROM public.sites',
             'SELECT * FROM public.sites',

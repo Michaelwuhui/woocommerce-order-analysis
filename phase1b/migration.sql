@@ -29,11 +29,11 @@ BEGIN
     OR NOT has_column_privilege('woo_analysis_app','public.orders','status','UPDATE')
     OR (SELECT array_agg(p.site_id ORDER BY p.site_id) FROM phase1a.prefixes p
         JOIN public.sites s ON s.id=p.site_id AND s.url='https://'||p.domain AND s.country='PL')
-       IS DISTINCT FROM ARRAY[2,4,13,14,16,17,18,24,25,27,34,39,44,50,51,53,71,72]::bigint[]
-    OR (SELECT count(*) FROM phase1a.prefixes)<>18
+       IS DISTINCT FROM ARRAY[2,4,13,14,15,16,17,18,20,24,25,27,34,39,44,50,51,53,71,72]::bigint[]
+    OR (SELECT count(*) FROM phase1a.prefixes)<>20
     OR (SELECT array_agg(prefix ORDER BY site_id) FROM phase1a.prefixes)
-       IS DISTINCT FROM ARRAY['strefa','vapeprim','vapepl','vapeskleps','vapegopl','vapeszczy',
-         'vapixo','mocpuff','hivape','vapeklub','merrymipl','hifancypl','vapewpolsce','vapedym',
+       IS DISTINCT FROM ARRAY['strefa','vapeprim','vapepl','vapeskleps','vapedream','vapegopl','vapeszczy',
+         'vapixo','vapestar','mocpuff','hivape','vapeklub','merrymipl','hifancypl','vapewpolsce','vapedym',
          'puffpl','wapowanie','chmurkapl','fumotpl']
  THEN RAISE EXCEPTION '一期角色、订单权限或波兰站签批清单不符'; END IF;
  IF to_regnamespace('phase1b_disabled') IS NOT NULL THEN

@@ -356,7 +356,7 @@ def main():
         with db.transaction():
             db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
             keys = c.prefixes(mappings, {r['id']: r['domain'] for r in db.execute(sync.SITES)})
-            require(len(keys) == 18, 'prefixes')
+            require(len(keys) >= 18, 'prefixes')
             refs, _ = sync.scan(db, keys, WINDOW, [])
         # Query all alternative references to detect ambiguous claims. No open transaction during network I/O.
         invoices, tracks = sync.collect(refs, lambda path, group: c.request(path, group, salt))

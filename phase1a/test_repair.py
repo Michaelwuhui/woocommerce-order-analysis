@@ -46,7 +46,7 @@ def seed(db):
             "insert into phase1a.prefixes values(%s,%s,%s)", (r['prefix'], int(r['site_id']), r['domain'])
         )
     keys = c.prefixes(candidates, {r['id']: r['domain'] for r in db.execute(sync.SITES)})
-    assert len(keys) == 18
+    assert len(keys) == 20
     db.execute(
         "insert into warehouses(id,code,name,country,is_active) values(1,'old1','first','PL',false),(10,'old10','transit','PL',false)"
     )
@@ -58,7 +58,7 @@ def seed(db):
     qty = Counter()
     line = 0
     for index in range(121):
-        r = candidates[index % len(keys)]
+        r = candidates[index % 18]
         num = str(800000 + index)
         oid = r['site_id'] + '-' + num
         ref = r['prefix'] + num

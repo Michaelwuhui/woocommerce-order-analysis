@@ -63,7 +63,7 @@ def script(env, path, *, reject=False):
         stderr=subprocess.PIPE,
     )
     if reject:
-        assert result.returncode and '受限账号有越权读取风险' in result.stderr.decode('utf8')
+        assert result.returncode and '受限账号有越权读取风险' in result.stderr.decode('utf8', errors='replace')
     elif result.returncode:
         raise RuntimeError(result.stderr.decode('utf8', errors='replace'))
 

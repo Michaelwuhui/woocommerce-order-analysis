@@ -19,7 +19,7 @@ BEGIN
  WHERE (c.target='all' OR f.site_id::text=c.target)
  AND EXISTS(SELECT FROM phase1b.sites s WHERE s.site_id=f.site_id);
  GET DIAGNOSTICS n=ROW_COUNT;
- IF n<> (CASE WHEN c.target='all' THEN 18 ELSE 1 END) THEN RAISE EXCEPTION '站点范围不符，开关未修改'; END IF;
+ IF n=0 OR n<> (CASE WHEN c.target='all' THEN (SELECT count(*) FROM phase1b.sites) ELSE 1 END) THEN RAISE EXCEPTION '站点范围不符，开关未修改'; END IF;
  INSERT INTO phase1b.audit(action,details) VALUES ('调整站点开关',to_jsonb(c)||jsonb_build_object('operator',session_user));
 END $$;
 SELECT site_id,prefix,web_push_enabled,auto_woo_backfill_enabled FROM phase1b.sites ORDER BY site_id;
