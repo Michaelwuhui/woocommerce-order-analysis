@@ -229,10 +229,12 @@ def test_inventory_deadline_and_signature_file(monkeypatch, tmp_path):
     reply.status_code, reply.content = 200, b'{}'
     row = dict(productSkuBarcode='9K-SW', tenantCode='907-2', storehouseCode='CZ02',
                quantity='10', lock_quantity='2', available_quantity='8')
-    reply.json.return_value = dict(code='1', datas=[row])
-    assert provider.fetch_inventory() == [row]
-    for payload in (dict(code=1, datas=[row]), dict(code='1', datas=[None]),
-                    dict(code='1', datas=[dict(row, available_quantity=-1)])):
+    for ok_code in (1, '1'):
+        reply.json.return_value = dict(code=ok_code, datas=[row])
+        assert provider.fetch_inventory() == [row]
+    for payload in (dict(code=True, datas=[row]), dict(code=0, datas=[row]), dict(code=1, datas=[None]),
+                    dict(code=1, datas=[dict(row, available_quantity=-1)]),
+                    dict(code=1, datas=[dict(row, available_quantity=True)])):
         reply.json.return_value = payload
         with pytest.raises(Unavailable):
             provider.fetch_inventory()

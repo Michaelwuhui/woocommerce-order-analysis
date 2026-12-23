@@ -183,7 +183,7 @@ def stock_http(db, monkeypatch):
     reply = session.post.return_value
     reply.status_code = 200
     reply.content = b'{}'
-    reply.json.return_value = dict(code='1', datas=[
+    reply.json.return_value = dict(code=1, datas=[
         dict(product_sku_barcode='9K-SW', quantity=5995, lock_quantity=5, available_quantity=5990),
     ])
     monkeypatch.setattr(api, 'Provider', lambda: Provider('本机模拟盐', session))

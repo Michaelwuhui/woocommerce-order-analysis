@@ -53,11 +53,12 @@ class Provider:
             raise Unavailable('跨速达连接超时或应答无效') from None
         if (
             not isinstance(result, dict)
+            or isinstance(result.get('code'), bool)
             or str(result.get('code')) != '1'
             or any(result.get(k) for k in ('errorMsg', 'errorMessage', 'failMessage'))
         ):
             raise Unavailable('跨速达未确认请求结果')
-        if path == STOCK and (result['code'] != '1' or invalid(result) or result.get('error')):
+        if path == STOCK and (invalid(result) or result.get('error')):
             raise Unavailable('跨速达库存应答异常，已保留原库存')
         return result.get('datas')
 
@@ -88,7 +89,7 @@ class Provider:
             seen.add(code)
             for field in ('quantity', 'available_quantity', 'lock_quantity'):
                 value = row.get(field, 0 if field == 'lock_quantity' else None)
-                if not re.fullmatch('[0-9]{1,19}', str(value)) or int(value) > 9223372036854775807:
+                if isinstance(value, bool) or not re.fullmatch('[0-9]{1,19}', str(value)) or int(value) > 9223372036854775807:
                     raise Unavailable('跨速达库存数量缺失或无效，已保留原库存')
         return rows
 
