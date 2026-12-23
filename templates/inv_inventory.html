@@ -20,7 +20,7 @@
     <!-- 库存台账 -->
     <div class="tab-pane fade show active" id="tabStock">
       <div class="d-flex flex-wrap gap-2 mb-2">
-        <select id="stockWh" class="form-select form-select-sm bg-dark text-white border-secondary" style="max-width:220px" onchange="loadStock()">
+        <select id="stockWh" class="form-select form-select-sm bg-dark text-white border-secondary" style="max-width:220px" onchange="onStockWhChange()">
           <option value="">全部仓库</option>{% for w in warehouses %}<option value="{{ w.id }}">{{ w.name }}</option>{% endfor %}
         </select>
         <input id="stockQ" class="form-control form-control-sm bg-dark text-white border-secondary" style="max-width:240px" placeholder="搜索 SKU" oninput="loadStockDebounced()">
@@ -383,7 +383,23 @@ async function saveAdjust(){
   const j=await r.json();if(!r.ok){alert(j.error||'调整失败');return;}
   bootstrap.Modal.getInstance('#adjustModal').hide();loadStock();loadOverview();
 }
+// 保持生产端已使用的仓库筛选本地记忆，并在恢复后同步捷克仓工具条显隐
+const STOCK_WH_KEY='invStockWh';
+function restoreStockWh(){
+  const sel=qs('stockWh');if(!sel)return;
+  let saved=null;
+  try{saved=localStorage.getItem(STOCK_WH_KEY);}catch(e){}
+  if(saved===null)return;
+  if(Array.from(sel.options).some(o=>o.value===saved)){sel.value=saved;}
+  else{sel.value='';try{localStorage.removeItem(STOCK_WH_KEY);}catch(e){}}
+}
+function onStockWhChange(){
+  try{localStorage.setItem(STOCK_WH_KEY,qs('stockWh').value);}catch(e){}
+  loadStock();
+}
+restoreStockWh();
 {% if cz02_stock_enabled %}
+qs('czBar').hidden = !['', '11'].includes(qs('stockWh').value);
 const readCzStock = initCz02Stock(() => Promise.all([loadStock(), loadOverview()]));
 function toggleCzStock() {
   const hidden = !['', '11'].includes(qs('stockWh').value);
@@ -392,7 +408,6 @@ function toggleCzStock() {
   if (wasHidden && !hidden) readCzStock();
 }
 qs('stockWh').addEventListener('change', toggleCzStock);
-toggleCzStock();
 {% endif %}
 loadOverview();loadStock();
 </script>
