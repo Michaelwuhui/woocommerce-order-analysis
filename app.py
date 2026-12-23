@@ -17857,9 +17857,11 @@ def shipping():
     }
 
     conn.close()
+    from phase1b.stock import enabled as stock_enabled
     from phase1b.store import list_states
     return render_template('shipping.html', carriers=carriers, managers=managers, sites=sites,
                            cz02_enabled=list_states(current_user),
+                           cz02_stock_enabled=stock_enabled(current_user),
                            all_countries=all_countries, is_super_admin=(current_user.username == 'admin'),
                            has_au_access=_has_au_access(), auto_confirm_enabled=auto_confirm_enabled,
                            auto_confirm_stats=auto_confirm_stats,

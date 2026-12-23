@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 import time
+from unittest.mock import Mock
 
 import pytest
 from phase1b import rules
@@ -213,3 +214,25 @@ def test_remote_guard(bad):
         rules.identify_remote(['a1'], {'a1': row})
     with pytest.raises(rules.Blocked):
         rules.identify_remote(['a1', 'a2'], {'a1': row, 'a2': row})
+
+
+def test_inventory_deadline_and_signature_file(monkeypatch, tmp_path):
+    salt = tmp_path / 'salt'
+    salt.write_text('本机测试签名盐\n', encoding='utf8')
+    monkeypatch.setenv('CZ02_SALT_FILE', str(salt))
+    session = Mock()
+    provider = Provider(session=session)
+    with pytest.raises(Unavailable, match='查询超时'):
+        provider.fetch_inventory(deadline=time.monotonic() - 1)
+    session.post.assert_not_called()
+    reply = session.post.return_value
+    reply.status_code, reply.content = 200, b'{}'
+    row = dict(productSkuBarcode='9K-SW', tenantCode='907-2', storehouseCode='CZ02',
+               quantity='10', lock_quantity='2', available_quantity='8')
+    reply.json.return_value = dict(code='1', datas=[row])
+    assert provider.fetch_inventory() == [row]
+    for payload in (dict(code=1, datas=[row]), dict(code='1', datas=[None]),
+                    dict(code='1', datas=[dict(row, available_quantity=-1)])):
+        reply.json.return_value = payload
+        with pytest.raises(Unavailable):
+            provider.fetch_inventory()

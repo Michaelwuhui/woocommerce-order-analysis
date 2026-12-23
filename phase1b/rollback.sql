@@ -3,6 +3,8 @@
 BEGIN;
 SET LOCAL lock_timeout='2s';
 SET LOCAL search_path=pg_catalog,pg_temp;
+-- 等待手动库存请求结束，再停用整套函数。保留一期库存和二期审计原值。
+SELECT pg_advisory_xact_lock(9072,605);
 SELECT pg_advisory_xact_lock(9072,601), pg_advisory_xact_lock(9072,602), pg_advisory_xact_lock(9072,603);
 DO $$
 BEGIN

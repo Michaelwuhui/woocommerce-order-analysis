@@ -4,12 +4,14 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
+from unittest.mock import Mock
 
 import psycopg
 from psycopg.rows import dict_row
 import pytest
 
 from phase1b import api, store
+from phase1b.transport import Provider
 
 
 def offline(event, args):
@@ -172,6 +174,39 @@ def provider(monkeypatch):
     adapter = Warehouse()
     monkeypatch.setattr(api, 'Provider', lambda: adapter)
     return adapter
+
+
+@pytest.fixture
+def stock_http(db, monkeypatch):
+    """保留真实签名、校验、事务与履约逻辑，仅替换跨速达网络传输。"""
+    session = Mock()
+    reply = session.post.return_value
+    reply.status_code = 200
+    reply.content = b'{}'
+    reply.json.return_value = dict(code='1', datas=[
+        dict(product_sku_barcode='9K-SW', quantity=5995, lock_quantity=5, available_quantity=5990),
+    ])
+    monkeypatch.setattr(api, 'Provider', lambda: Provider('本机模拟盐', session))
+    db.execute("""
+        CREATE TEMP TABLE original_stock AS SELECT * FROM oms_external_stock WHERE warehouse_id=11;
+        INSERT INTO settings(key,value) VALUES('oms_fulfillment_enabled','1')
+          ON CONFLICT(key) DO UPDATE SET value='1';
+        INSERT INTO inv_skus(sku_code,name,barcode) VALUES('9K-SW','补货商品','9K-SW')
+          ON CONFLICT(sku_code) DO NOTHING;
+        INSERT INTO oms_external_stock(warehouse_id,sku_barcode,sku_id)
+          SELECT 11,sku_code,id FROM inv_skus WHERE sku_code='9K-SW';
+        INSERT INTO oms_external_stock(warehouse_id,sku_barcode) VALUES(11,'ZERO-OLD');
+        UPDATE oms_external_stock SET synced_at=to_char(clock_timestamp() AT TIME ZONE 'UTC'
+            - interval '46 minutes','YYYY-MM-DD HH24:MI:SS') WHERE warehouse_id=11;
+    """)
+    try:
+        yield session.post
+    finally:
+        db.execute("""
+            DELETE FROM oms_external_stock WHERE warehouse_id=11;
+            INSERT INTO oms_external_stock SELECT * FROM original_stock;
+            DROP TABLE original_stock;
+        """)
 
 
 @pytest.fixture

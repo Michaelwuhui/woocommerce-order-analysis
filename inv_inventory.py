@@ -16,7 +16,7 @@ inv_inventory.py — 模块 3:库存台账 + 出入库流水 + 采购入库。
 
 import datetime
 from flask import Blueprint, render_template, request, jsonify, redirect, url_for
-from flask_login import login_required
+from flask_login import current_user, login_required
 
 from inv_common import (
     get_conn, inv_view_required, inv_manage_required,
@@ -52,7 +52,9 @@ def stock_page():
         + sc + ' ORDER BY country, name', sp
     ).fetchall()
     conn.close()
-    return render_template('inv_inventory.html', warehouses=[dict(w) for w in warehouses])
+    from phase1b.stock import enabled as stock_enabled
+    return render_template('inv_inventory.html', warehouses=[dict(w) for w in warehouses],
+                           cz02_stock_enabled=any(w['id'] == 11 for w in warehouses) and stock_enabled(current_user))
 
 
 # ─────────────────────────── 供应商 API ───────────────────────────

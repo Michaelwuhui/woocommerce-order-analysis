@@ -98,7 +98,16 @@ def check_rollback(env, db):
     def snapshot(schema):
         return [db.execute(f'SELECT * FROM {schema}.{table} ORDER BY 1,2').fetchall() for table in tables]
 
+    def check_stock(schema, enabled):
+        for func in ('can_sync_stock(bigint)', 'stock_status()', 'manual_refresh_stock(bigint,jsonb,integer)'):
+            assert db.execute("SELECT has_function_privilege('woo_analysis_app',%s,'EXECUTE')",
+                              (schema + '.' + func,)).fetchone()[0] is enabled
+        assert not db.execute("SELECT has_schema_privilege('woo_analysis_app','phase1a','USAGE')").fetchone()[0]
+        assert stock == db.execute('SELECT * FROM public.oms_external_stock ORDER BY warehouse_id,sku_barcode').fetchall()
+
     before = snapshot('phase1b')
+    stock = db.execute('SELECT * FROM public.oms_external_stock ORDER BY warehouse_id,sku_barcode').fetchall()
+    check_stock('phase1b', True)
     receipts = db.execute('SELECT * FROM phase1a.receipts ORDER BY order_id').fetchall()
     for _ in range(2):
         script(env, HERE / 'rollback.sql')
@@ -109,7 +118,9 @@ def check_rollback(env, db):
     assert not db.execute("SELECT FROM pg_trigger WHERE tgname='phase1b_after_receipt'").fetchall()
     assert not db.execute("SELECT to_regclass('phase1a.cz02_in_transit')").fetchone()[0]
     assert before == snapshot('phase1b_disabled')
+    check_stock('phase1b_disabled', False)
     script(env, HERE / 'migration.sql')
+    check_stock('phase1b', True)
     assert before == snapshot('phase1b')
     assert receipts == db.execute('SELECT * FROM phase1a.receipts ORDER BY order_id').fetchall()
     print('两次回滚及恢复逐行核对通过', dict(zip(tables, map(len, before))), '一期回执', len(receipts))

@@ -19,7 +19,7 @@
   <div class="tab-content">
     <!-- 库存台账 -->
     <div class="tab-pane fade show active" id="tabStock">
-      <div class="d-flex gap-2 mb-2">
+      <div class="d-flex flex-wrap gap-2 mb-2">
         <select id="stockWh" class="form-select form-select-sm bg-dark text-white border-secondary" style="max-width:220px" onchange="loadStock()">
           <option value="">全部仓库</option>{% for w in warehouses %}<option value="{{ w.id }}">{{ w.name }}</option>{% endfor %}
         </select>
@@ -27,6 +27,12 @@
         <div class="form-check form-switch align-self-center ms-2"><input class="form-check-input" type="checkbox" id="stockNonzero" checked onchange="loadStock()"><label class="form-check-label text-white-50 small" for="stockNonzero">仅非零</label></div>
         <a class="btn btn-sm btn-outline-warning ms-auto" href="{{ url_for('inv_inv.inv_workflows.page') }}?kind=stocktake">库存盘点 / 补货收货</a>
       </div>
+      {% if cz02_stock_enabled %}
+      <div id="czBar" class="d-flex flex-wrap align-items-center gap-2 mb-3">
+        {% include 'cz02_stock.html' %}
+        <span id="czNotice" class="small text-warning" role="status"></span>
+      </div>
+      {% endif %}
       <div class="card data-card"><div class="card-body p-0"><div class="table-responsive">
         <table class="table table-dark table-hover align-middle mb-0">
           <thead><tr class="text-white-50 small"><th>仓库</th><th>SKU</th><th>名称</th><th class="text-end">现存</th><th class="text-end">预留</th><th class="text-end">可用</th><th>补货建议</th><th>更新时间</th></tr></thead>
@@ -136,6 +142,7 @@
   <div class="modal-footer border-top border-secondary border-opacity-25"><button class="btn btn-secondary" data-bs-dismiss="modal">取消</button><button class="btn btn-primary" onclick="saveSup()">保存</button></div>
 </div></div></div>
 
+{% if cz02_stock_enabled %}<script src="{{ url_for('static', filename='js/cz02_stock.js') }}"></script>{% endif %}
 <script>
 const CAN_MANAGE = {{ 'true' if can_manage_inv else 'false' }};
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -147,9 +154,15 @@ function invCard(label,val,sub,cls){
     <div class="text-white-50 small">${label}</div><div class="h4 mb-0 ${cls||''}">${val}</div><div class="small text-white-50">${sub||''}</div>
   </div></div></div>`;
 }
+// 只展示最近一次请求，避免同步前的慢响应覆盖新库存。
+let overviewVersion=0, stockVersion=0;
 async function loadOverview(){
+  const version=++overviewVersion;
   try{
-    const o=await (await fetch('/api/inv/overview')).json();
+    const response=await fetch('/api/inv/overview', {cache:'no-store'});
+    if(!response.ok)throw new Error();
+    const o=await response.json();
+    if(version!==overviewVersion)return;
     qs('overviewCards').innerHTML=[
       invCard('现存 / 可用',`${o.on_hand} / ${o.available}`,'预留 '+o.reserved),
       invCard('今日入库',o.today_in,'采购入库','text-success'),
@@ -159,6 +172,7 @@ async function loadOverview(){
       invCard('库存待办',o.blocked_orders+o.unread_notifications,`阻塞 ${o.blocked_orders} · 提醒 ${o.unread_notifications}`,o.blocked_orders?'text-warning':'')
     ].join('');
   }catch(e){
+    if(version!==overviewVersion)return;
     qs('overviewCards').innerHTML='<div class="col-12 text-danger small">库存概览加载失败</div>';
   }
 }
@@ -167,11 +181,18 @@ async function loadOverview(){
 let stockTimer;
 function loadStockDebounced(){clearTimeout(stockTimer);stockTimer=setTimeout(loadStock,250);}
 async function loadStock(){
+  const version=++stockVersion;
   const p=new URLSearchParams();const wh=qs('stockWh').value;const q=qs('stockQ').value.trim();
   if(wh)p.set('warehouse_id',wh);if(q)p.set('q',q);if(qs('stockNonzero').checked)p.set('nonzero','1');
   qs('stockTbody').innerHTML='<tr><td colspan="8" class="text-center text-white-50 py-4">加载中...</td></tr>';
   let rows=[];
-  try{rows=await (await fetch('/api/inv/stock?'+p)).json();}catch(e){
+  try{
+    const response=await fetch('/api/inv/stock?'+p, {cache:'no-store'});
+    if(!response.ok)throw new Error();
+    rows=await response.json();
+    if(version!==stockVersion)return;
+  }catch(e){
+    if(version!==stockVersion)return;
     qs('stockTbody').innerHTML='<tr><td colspan="8" class="text-center text-danger py-4">库存加载失败</td></tr>';return;
   }
   qs('stockTbody').innerHTML = rows.length? rows.map(s=>`<tr>
@@ -362,6 +383,17 @@ async function saveAdjust(){
   const j=await r.json();if(!r.ok){alert(j.error||'调整失败');return;}
   bootstrap.Modal.getInstance('#adjustModal').hide();loadStock();loadOverview();
 }
+{% if cz02_stock_enabled %}
+const readCzStock = initCz02Stock(() => Promise.all([loadStock(), loadOverview()]));
+function toggleCzStock() {
+  const hidden = !['', '11'].includes(qs('stockWh').value);
+  const wasHidden = qs('czBar').hidden;
+  qs('czBar').hidden = hidden;
+  if (wasHidden && !hidden) readCzStock();
+}
+qs('stockWh').addEventListener('change', toggleCzStock);
+toggleCzStock();
+{% endif %}
 loadOverview();loadStock();
 </script>
 {% endblock %}

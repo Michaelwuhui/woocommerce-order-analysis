@@ -2,6 +2,8 @@
     {% if cz02_enabled == 'push' %}
     <button type="button" class="btn btn-primary" id="czBatch" disabled>🚀 批量推送捷克 02 仓</button>
     {% endif %}
+    {% if cz02_stock_enabled %}{% include 'cz02_stock.html' %}{% endif %}
+    {% if cz02_enabled %}
     <select id="czFilter" class="form-select bg-dark text-white border-secondary w-auto" aria-label="推仓状态">
         <option value="">全部推仓状态</option>
         <option value="new">未推仓</option>
@@ -9,8 +11,10 @@
         <option value="issue">推仓异常或回填待核</option>
     </select>
     <span class="small text-white-50" id="czCount" aria-live="polite"></span>
+    {% endif %}
     <span id="czNotice" class="small text-warning" role="status"></span>
 </div>
+{% if cz02_enabled %}
 <dialog id="czDialog" aria-labelledby="czTitle">
     <header><h5 class="mb-0" id="czTitle">捷克 02 仓防错预检</h5>
         <button type="button" class="btn-close btn-close-white" id="czClose" aria-label="关闭"></button></header>
@@ -55,3 +59,4 @@
         .cz-actions { min-width:204px; }
     }
 </style>
+{% endif %}

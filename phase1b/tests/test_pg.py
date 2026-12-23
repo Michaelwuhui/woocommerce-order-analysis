@@ -1,18 +1,33 @@
 """真实 Flask 路由、数据库角色、冲突与故障注入。"""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
+import json
 from pathlib import Path
 import subprocess
 import time
 
 import psycopg
 import pytest
+import requests
+from psycopg.types.json import Jsonb
+from fulfillment_common import get_conn
+from fulfillment_service import plan_order
+import inventory_replan
 from phase1a.core import BJ
 from phase1b import store
 from phase1b.import_local_uploaded import import_uploaded
 
 BASE = '/api/shipping/cz02/'
+
+
+def stock_rows(db):
+    return db.execute('SELECT * FROM oms_external_stock WHERE warehouse_id=11 ORDER BY sku_barcode').fetchall()
+
+
+def manual_audits(db):
+    return db.execute("SELECT * FROM phase1b.audit WHERE action='手动同步捷克仓库存' ORDER BY at_time").fetchall()
 
 
 def toggle(target, push, backfill):
@@ -709,3 +724,222 @@ def test_auto_push_colleague_isolation_and_cancel_guards(db, client, provider, s
                 'UPDATE phase1b.site_flags SET web_push_enabled=%s, auto_woo_backfill_enabled=%s, auto_push_enabled=%s WHERE site_id=%s',
                 (pf['web_push_enabled'], pf['auto_woo_backfill_enabled'], pf['auto_push_enabled'], sid),
             )
+
+
+def test_stock_initial_sync_and_utc_clock(db, client, stock_http):
+    db.execute("DELETE FROM oms_external_stock WHERE warehouse_id=11")
+    empty = client().get(BASE + 'stock-status').json
+    assert empty == dict(warehouse_id=11, total_skus=0, in_stock_skus=0, available_units=0,
+                         last_synced_at=None, seconds_since_sync=None, cooldown_remaining=0)
+    response = client().post(BASE + 'sync-stock')
+    assert response.status_code == 200 and response.json['throttled'] is False
+    with store.connect() as conn:
+        conn.execute("SET LOCAL TIME ZONE 'Asia/Shanghai'")
+        current = conn.execute('SELECT phase1b.stock_status() AS result').fetchone()['result']
+        assert current['last_synced_at'] == response.json['last_synced_at']
+        assert current['cooldown_remaining'] == 60 - current['seconds_since_sync'] > 0
+    stock_http.assert_called_once()
+
+
+def test_stock_permission_revoked_during_fetch(db, client, stock_http):
+    def revoke(*args, **kwargs):
+        db.execute('UPDATE users SET can_view_shipping=false WHERE id=63')
+        return stock_http.return_value
+
+    before, audits = stock_rows(db), manual_audits(db)
+    stock_http.side_effect = revoke
+    try:
+        assert client(63).post(BASE + 'sync-stock').status_code == 403
+        stock_http.assert_called_once()
+        assert stock_rows(db) == before and manual_audits(db) == audits
+    finally:
+        db.execute('UPDATE users SET can_view_shipping=true WHERE id=63')
+
+
+def test_stock_refresh_replans_and_throttles_globally(db, client, seed, stock_http):
+    db.execute("UPDATE oms_external_stock SET sku_id=NULL WHERE warehouse_id=11 AND sku_barcode='9K-SW'")
+    oid = seed(9301, sku='9K-SW')
+    with closing(get_conn()) as conn:
+        assert plan_order(conn, oid)['aggregate_status'] == 'stock_shortage'
+    before = client().get(BASE + 'stock-status')
+    assert before.status_code == 200 and before.cache_control.no_store
+    assert before.json['seconds_since_sync'] >= 46 * 60 and before.json['cooldown_remaining'] == 0
+    assert not stock_http.called
+    audits = manual_audits(db)
+    result = client().post(BASE + 'sync-stock', json={'operator_id': 10, 'items': [], 'warehouse_id': 1})
+    assert result.status_code == 200, result.json
+    data = result.json
+    assert data['throttled'] is False and data['replan_queued'] is True
+    assert data['replanned_orders'] == 1 and '已自动恢复 1 笔缺货订单' in data['message']
+    assert data['warehouse_id'] == 11 and data['in_stock_skus'] == 1 and data['available_units'] == 5990
+    assert data['last_synced_at'].endswith('Z') and 0 < data['cooldown_remaining'] <= 60
+    rows = {r['sku_barcode']: r for r in stock_rows(db)}
+    assert data['total_skus'] == len(rows)
+    assert rows['9K-SW']['sku_id'] and rows['9K-SW']['available_quantity'] == 5990
+    assert rows['ZERO-OLD']['available_quantity'] == 0
+    assert {r['synced_at'] for r in rows.values()} == {data['last_synced_at'][:-1].replace('T', ' ')}
+    assert rows['ZERO-OLD']['synced_at'] != before.json['last_synced_at'][:-1].replace('T', ' ')
+    assert db.execute('SELECT aggregate_status,has_shortage,manual_review FROM oms_order_fulfillment_state '
+                      'WHERE order_id=%s', (oid,)).fetchone() == dict(
+        aggregate_status='allocated', has_shortage=False, manual_review=0)
+    row = next(o for o in client().get('/api/shipping/pending').json if o['id'] == oid)
+    assert not row['has_shortage'] and not row['manual_review'] and row['cz02']['web_push_enabled']
+    with closing(get_conn()) as conn:
+        assert not inventory_replan.eligible_restock_orders(conn, 11, oid)
+    second = client(63).post(BASE + 'sync-stock', json={})
+    assert second.status_code == 200 and second.json['throttled'] is True
+    assert second.json['replanned_orders'] == 0 and second.json['available_units'] == 5990
+    assert second.json['last_synced_at'] == data['last_synced_at']
+    assert 0 < second.json['cooldown_remaining'] <= 60 and '1 分钟内刚同步过' in second.json['message']
+    stock_http.assert_called_once()
+    url = stock_http.call_args.args[0]
+    options = stock_http.call_args.kwargs
+    assert url.endswith('/apicall/api/open/v2/inventory/inventoryList') and not options['allow_redirects']
+    assert options['json']['appKey'] == '907-2' and options['json']['sign']
+    assert json.loads(options['json']['data']) == {'storehouseCode': 'CZ02'}
+    new = manual_audits(db)[len(audits):]
+    assert len(new) == 1 and new[0]['operator_id'] == 2 and new[0]['details']['available_units'] == 5990
+
+
+def test_stock_cooldown_after_timer_and_during_fetch(db, client, stock_http):
+    def scheduled(*args, **kwargs):
+        with db.transaction():
+            db.execute('SET LOCAL ROLE woo_cz02_sync')
+            db.execute('SELECT phase1a.refresh_stock(%s)', (Jsonb([
+                dict(productSkuBarcode='9K-SW', available_quantity=8, quantity=8),
+            ]),))
+        return stock_http.return_value
+
+    audits = manual_audits(db)
+    stock_http.side_effect = scheduled
+    for uid in (2, 63):
+        res = client(uid).post(BASE + 'sync-stock')
+        assert res.status_code == 200 and res.json['throttled'] is True
+        assert res.json['available_units'] == 8 and res.json['cooldown_remaining'] > 0
+    stock_http.assert_called_once()
+    with store.connect() as app:
+        for seconds in (0, None, -1, 90):
+            data = app.execute("SELECT phase1b.manual_refresh_stock(2,'[]',%s) AS res", (seconds,)).fetchone()['res']
+            assert data['throttled'] and data['cooldown_remaining'] > 0 and data['available_units'] == 8
+    assert manual_audits(db) == audits
+
+
+def test_stock_concurrent_requests_only_fetch_once(db, client, stock_http):
+    from threading import Barrier
+    gate = Barrier(2)
+
+    def slow(*args, **kwargs):
+        time.sleep(0.25)
+        return stock_http.return_value
+
+    def click(uid):
+        c = client(uid)
+        gate.wait(timeout=5)
+        return c.post(BASE + 'sync-stock')
+
+    stock_http.side_effect = slow
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(click, [2, 63]))
+    assert all(r.status_code == 200 and r.json['available_units'] == 5990 for r in responses)
+    assert sorted(r.json['throttled'] for r in responses) == [False, True]
+    stock_http.assert_called_once()
+
+
+@pytest.mark.parametrize('failure', [
+    '超时', '服务器异常', '租户', '仓库', '拒绝', '错误消息', '明细错误', '空库存', '缺少数量', '重复条码',
+])
+def test_stock_upstream_fails_closed(db, client, stock_http, failure):
+    before, audits = stock_rows(db), manual_audits(db)
+    reply = stock_http.return_value
+    payload = reply.json.return_value
+    row = payload['datas'][0]
+    if failure == '超时':
+        stock_http.side_effect = requests.Timeout('内部异常信息')
+    elif failure == '服务器异常':
+        reply.status_code = 500
+    elif failure == '租户':
+        row.update(tenantCode='907-1')
+    elif failure == '仓库':
+        row.update(storehouseCode='CZ01')
+    elif failure == '拒绝':
+        payload.update(code='0', errorMsg='内部异常信息')
+    elif failure == '错误消息':
+        payload.update(errorMessage='内部异常信息')
+    elif failure == '明细错误':
+        row.update(failMessage='内部异常信息')
+    elif failure == '空库存':
+        payload.update(datas=[])
+    elif failure == '缺少数量':
+        del row['available_quantity']
+    elif failure == '重复条码':
+        payload['datas'].append(dict(row, product_sku_barcode='9k-sw'))
+    response = client().post(BASE + 'sync-stock', json={})
+    assert response.status_code == 503 and '跨速达' in response.json['error']
+    assert '内部异常信息' not in response.json['error']
+    assert stock_rows(db) == before and manual_audits(db) == audits
+    stock_http.assert_called_once()
+
+
+def test_stock_permissions_and_direct_database_guard(db, client, stock_http):
+    import app
+    db.execute("""
+        INSERT INTO users(id,username,password_hash,role,can_ship,can_view_inventory,can_manage_inventory)
+          VALUES(901,'只有波兰站','禁用','user',false,false,false),(902,'只有发货权限','禁用','user',true,false,false),
+                (903,'库存查看','禁用','viewer',false,true,false),(904,'库存管理','禁用','user',false,false,true),
+                (905,'单仓发货','禁用','user',true,false,false),(906,'合作方','禁用','user',true,false,false);
+        INSERT INTO user_site_permissions(user_id,site_id) VALUES(901,2),(906,2);
+        INSERT INTO oms_warehouse_user_permissions(user_id,warehouse_id,can_view) VALUES(905,11,true);
+        INSERT INTO partners(id,name) VALUES(901,'外部合作方');
+        INSERT INTO partner_users(partner_id,user_id) VALUES(901,906);
+    """)
+    for uid in (None, 10, 11, 18, 64, 901, 902, 906, 99999):
+        c = client(uid) if uid else app.app.test_client()
+        for response in (c.get(BASE + 'stock-status'), c.post(BASE + 'sync-stock', json={'operator_id': 2})):
+            assert response.status_code == 403 and 'error' in response.json
+            assert 'available_units' not in response.json
+        with store.connect() as conn, pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT phase1b.manual_refresh_stock(%s,'[]')", (uid,))
+    assert not stock_http.called
+    for uid in (63, 65, 903, 904, 905):
+        assert client(uid).get(BASE + 'stock-status').status_code == 200
+    html = client(63).get('/shipping').get_data(as_text=True)
+    assert 'id="czStockSync"' in html and 'id="czBatch"' not in html and 'id="czDialog"' not in html
+    assert b'czStockSync' not in client(64).get('/shipping').data
+    for uid in (10, 11, 18):
+        assert b'czStockSync' not in client(uid).get('/shipping').data
+    assert b'czStockSync' in client(903).get('/inventory/stock').data
+    assert client(903).post(BASE + 'sync-stock').status_code == 200
+    assert client(904).post(BASE + 'sync-stock').json['throttled'] is True
+    stock_http.assert_called_once()
+    with store.connect() as conn:
+        assert not conn.execute("SELECT has_schema_privilege(current_user,'phase1a','USAGE') AS ok").fetchone()['ok']
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), conn.transaction():
+            conn.execute("SELECT phase1a.refresh_stock('[]')")
+    for role in ('phase1a_reader', 'phase1a_ingest', 'woo_cz02_sync'):
+        for func in ('can_sync_stock(bigint)', 'stock_status()', 'manual_refresh_stock(bigint,jsonb,integer)'):
+            assert not db.execute("SELECT has_function_privilege(%s,%s,'EXECUTE') AS ok",
+                                  (role, 'phase1b.' + func)).fetchone()['ok']
+
+
+def test_stock_replan_rolls_back_only_failed_order(db, client, seed, stock_http, monkeypatch):
+    bad, good = [seed(n, sku='9K-SW') for n in (9302, 9303)]
+    with closing(get_conn()) as conn:
+        for oid in (bad, good):
+            assert plan_order(conn, oid)['aggregate_status'] == 'stock_shortage'
+    original = inventory_replan.handle_restocked_order
+
+    def handle(conn, job, payload):
+        if payload['order_id'] == bad:
+            conn.execute("UPDATE orders SET status='cancelled' WHERE id=?", (bad,))
+            raise ValueError('模拟单笔失败')
+        return original(conn, job, payload)
+
+    monkeypatch.setattr(inventory_replan, 'handle_restocked_order', handle)
+    response = client().post(BASE + 'sync-stock')
+    assert response.status_code == 200 and response.json['replanned_orders'] == 1
+    assert '未能即时重排' in response.json['message']
+    assert db.execute("SELECT status FROM orders WHERE id=%s", (bad,)).fetchone()['status'] == 'processing'
+    states = db.execute('SELECT aggregate_status FROM oms_order_fulfillment_state '
+                        'WHERE order_id=ANY(%s) ORDER BY order_id', ([bad, good],)).fetchall()
+    assert [r['aggregate_status'] for r in states] == ['stock_shortage', 'allocated']
+    db.execute("UPDATE orders SET status='cancelled' WHERE id=%s", (bad,))

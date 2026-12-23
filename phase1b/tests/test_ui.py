@@ -1,11 +1,14 @@
 """真实模板和 Flask 接口驱动，浏览器所有请求由本地路由接管。"""
 
 import os
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
+from fulfillment_common import get_conn
+from fulfillment_service import plan_order
 
 
 def offline_routes(page, client, assets, errors):
@@ -33,7 +36,8 @@ def offline_routes(page, client, assets, errors):
             return handler.abort()
         if loc.hostname != '127.0.0.1':
             return handler.abort()
-        if loc.path in ('/shipping', '/api/shipping/pending') or loc.path.startswith(
+        if loc.path in ('/shipping', '/api/shipping/pending', '/inventory/stock',
+                        '/api/inv/stock', '/api/inv/overview') or loc.path.startswith(
             ('/static/', '/api/shipping/cz02/')
         ):
             response = client.open(
@@ -159,3 +163,77 @@ def test_shipping_page(width, height, db, client, seed, provider, queue, run_wor
             raise
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+def test_stock_pages(width, height, db, client, seed, stock_http):
+    assets = Path(os.environ['CZ02_ASSETS']).resolve()
+    oid = seed(9401 if width > 400 else 9402, sku='9K-SW', minutes=1)
+    with closing(get_conn()) as conn:
+        assert plan_order(conn, oid)['aggregate_status'] == 'stock_shortage'
+    db.execute("UPDATE users SET can_view_inventory=true WHERE id=2")
+    db.execute("INSERT INTO warehouses(id,code,name,country) VALUES(911,'OTHER','其他仓','CZ') ON CONFLICT DO NOTHING")
+    errors = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport=dict(width=width, height=height), locale='zh-CN')
+        page.set_default_timeout(7000)
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        offline_routes(page, client(), assets, errors)
+        bar = page.locator('#czBar')
+        button = page.locator('#czStockSync')
+        status = page.locator('#czStockStatus')
+        notice = page.locator('#czNotice')
+
+        def layout(label):
+            expect(button).to_be_enabled()
+            assert bar.evaluate('''bar => bar.scrollWidth <= bar.clientWidth &&
+                bar.getBoundingClientRect().right <= innerWidth && bar.getBoundingClientRect().left >= 0 &&
+                document.documentElement.scrollWidth <= innerWidth''')
+            if os.environ.get('CZ02_EVIDENCE'):
+                bar.screenshot(path=str(Path(os.environ['CZ02_EVIDENCE']) / f'{width}-{label}.png'))
+
+        try:
+            page.goto('http://127.0.0.1/shipping')
+            expect(page.locator('#czBatch + #czStockSync')).to_have_text('🔄 同步捷克仓库存')
+            expect(status).to_contain_text('46 分钟前更新')
+            expect(page.locator('#czStockStatus.text-warning')).to_be_visible()
+            panel = page.locator(f'[data-oid="{oid}"]')
+            expect(panel.locator('[data-cz=preview]')).to_be_disabled()
+            expect(panel.locator('xpath=ancestor::tr')).to_contain_text('缺货')
+            layout('发货同步前')
+            with page.expect_response('**/api/shipping/pending?*'):
+                button.click()
+            expect(notice).to_contain_text('已自动恢复 1 笔缺货订单')
+            expect(status).to_contain_text('刚刚更新（1 款有货 / 5,990 支）')
+            expect(panel.locator('[data-cz=preview]')).to_be_enabled()
+            expect(panel.locator('xpath=ancestor::tr')).not_to_contain_text('缺货')
+            layout('发货同步后')
+
+            page.goto('http://127.0.0.1/inventory/stock')
+            expect(status).to_contain_text('5,990 支')
+            expect(page.locator('#overviewCards')).to_contain_text('5995 / 5990')
+            expect(page.locator('#stockTbody')).to_contain_text('5990')
+            page.locator('#stockWh').select_option('911')
+            expect(bar).to_be_hidden()
+            page.locator('#stockWh').select_option('11')
+            expect(bar).to_be_visible()
+            button.click()
+            expect(notice).to_contain_text('1 分钟内刚同步过')
+            stock_http.assert_called_once()
+            layout('台账冷却')
+            stock_http.return_value.json.return_value['datas'][0].update(quantity=125, available_quantity=120)
+            db.execute("""UPDATE oms_external_stock SET synced_at=to_char(clock_timestamp() AT TIME ZONE 'UTC'
+                        - interval '60 seconds','YYYY-MM-DD HH24:MI:SS') WHERE warehouse_id=11""")
+            with page.expect_response('**/api/inv/overview'), page.expect_response('**/api/inv/stock?*'):
+                button.click()
+            expect(status).to_contain_text('1 款有货 / 120 支')
+            expect(page.locator('#overviewCards')).to_contain_text('125 / 120')
+            expect(page.locator('#stockTbody')).to_contain_text('120')
+            expect(page.locator('#stockWh')).to_have_value('11')
+            assert stock_http.call_count == 2
+            layout('台账同步后')
+            assert not errors, errors
+        finally:
+            browser.close()
+            db.execute("UPDATE users SET can_view_inventory=false WHERE id=2")

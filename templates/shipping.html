@@ -191,7 +191,7 @@
     <div class="tab-content">
         <!-- Pending Orders Tab -->
         <div class="tab-pane fade show active" id="pendingTab">
-            {% if cz02_enabled %}{% include 'shipping_cz02.html' %}{% endif %}
+            {% if cz02_enabled or cz02_stock_enabled %}{% include 'shipping_cz02.html' %}{% endif %}
             <div class="card data-card">
                 <div class="card-body p-0">
                     <div class="table-responsive">
@@ -717,7 +717,8 @@
 
     <script src="{{ url_for('static', filename='js/shipping_product_filter_compact1.js') }}"></script>
     <script src="{{ url_for('static', filename='js/shipping_list_view.js') }}"></script>
-    {% if cz02_enabled %}<script src="{{ url_for('static', filename='js/shipping_cz02.js') }}"></script>{% endif %}
+    {% if cz02_stock_enabled %}<script src="{{ url_for('static', filename='js/cz02_stock.js') }}"></script>{% endif %}
+    {% if cz02_enabled or cz02_stock_enabled %}<script src="{{ url_for('static', filename='js/shipping_cz02.js') }}"></script>{% endif %}
     <script>
         // Shipping EDIT permission. View-only users (can_view_shipping) see all
         // lists/tracking/查物流/print/export but no action controls. Every action

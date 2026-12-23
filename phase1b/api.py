@@ -10,11 +10,51 @@ from flask_login import current_user
 import psycopg
 
 from legacy_partner_scope import is_frozen_legacy_partner_user
-from . import service, store
+from . import service, stock, store
 from .rules import Blocked, require
 from .transport import Provider, Unavailable
 
 bp = Blueprint('cz02', __name__, url_prefix='/api/shipping/cz02')
+
+
+@bp.get('/stock-status')
+@bp.post('/sync-stock')
+def inventory():
+    if not current_user.is_authenticated or is_frozen_legacy_partner_user(current_user):
+        return jsonify(error='无权查看或同步捷克仓库存'), 403
+    uid = int(current_user.id)
+    try:
+        with store.connect() as db:
+            if not stock.allowed(db, uid):
+                raise store.Denied()
+            if request.method != 'POST':
+                response = jsonify(stock.status(db))
+                response.cache_control.no_store = True
+                return response
+            result = stock.refresh(db, uid, Provider)
+    except (store.Denied, psycopg.errors.InsufficientPrivilege):
+        return jsonify(error='无权查看或同步捷克仓库存'), 403
+    except Unavailable as exc:
+        return jsonify(error=str(exc)), 503
+    except psycopg.errors.LockNotAvailable:
+        return jsonify(error='捷克仓正在处理其他任务，请稍后重试'), 503
+    except psycopg.Error:
+        return jsonify(error='捷克仓库存服务暂不可用，请刷新核对后重试'), 503
+
+    # 先释放库存锁，使重排连接可以读到已提交的快照。
+    result['replanned_orders'] = 0
+    if result['throttled']:
+        message = f"1 分钟内刚同步过（{result['seconds_since_sync']} 秒前），当前已是最新库存"
+    else:
+        recovered, failed = stock.replan()
+        result['replanned_orders'] = recovered
+        message = (f"已同步捷克 02 仓最新库存：{result['in_stock_skus']:,} 款有货"
+                   f"（可用 {result['available_units']:,} 支）")
+        if recovered:
+            message += f'，已自动恢复 {recovered} 笔缺货订单'
+        if failed:
+            message += '，部分缺货订单未能即时重排，请稍后核对'
+    return jsonify(dict(result, message=message))
 
 
 def protect(action):

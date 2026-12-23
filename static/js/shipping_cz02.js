@@ -1,7 +1,9 @@
-/* 仅在有推仓权限的待发货页加载。预览与提交都由服务端重新取数。 */
+/* 同步库存与推仓分别授权。预览与提交都由服务端重新取数。 */
 const Cz02 = (() => {
     const el = id => document.getElementById(id);
     const dialog = el('czDialog'), body = el('czBody'), error = el('czError');
+    const readStock = el('czStockSync') ? initCz02Stock(() => loadOrders()) : null;
+    if (!dialog) return {reset, row: () => '', filter: orders => orders};
     const selected = new Set();
     let ids = [], replacements = {}, preview = null, generation = 0, submitting = false;
     const labels = {
@@ -23,7 +25,10 @@ const Cz02 = (() => {
         el('czCount').textContent = el('czBatch') ? '已选 ' + selected.size + ' 笔' : '仅查看已接管订单';
     }
     function reset(country) {
+        const wasHidden = el('czBar').hidden;
         el('czBar').hidden = !!country && country !== 'PL';
+        if (wasHidden && !el('czBar').hidden) readStock?.();
+        if (!dialog) return;
         if (el('czBar').hidden) el('czFilter').value = '';
         selected.clear();
         count();

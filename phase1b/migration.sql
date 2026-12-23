@@ -4,6 +4,7 @@ BEGIN;
 SET LOCAL search_path=pg_catalog,pg_temp;
 SET LOCAL lock_timeout='2s';
 SET LOCAL statement_timeout='20s';
+SELECT pg_advisory_xact_lock(9072,605);
 SELECT pg_advisory_xact_lock(9072,601), pg_advisory_xact_lock(9072,602), pg_advisory_xact_lock(9072,603);
 DO $$
 DECLARE r text;
@@ -290,10 +291,86 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean,boolean) FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync;
 
+-- 页面、请求入口及入账前共用同一份实时授权。内部库存查看和管理权限覆盖全部仓库。
+CREATE OR REPLACE FUNCTION phase1b.can_sync_stock(p_operator_id bigint)
+RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT EXISTS (
+   SELECT FROM public.users u
+   WHERE u.id=p_operator_id AND u.id>0 AND u.id NOT IN (10,11,18)
+     AND u.role IN ('admin','user','viewer') AND btrim(u.username)<>''
+     AND NOT EXISTS (SELECT FROM public.partner_users WHERE user_id=u.id)
+     AND (
+       u.username='admin' OR u.can_view_inventory OR u.can_manage_inventory
+       OR ((u.role='admin' OR u.can_ship OR u.can_view_shipping) AND (
+         EXISTS (SELECT FROM public.oms_warehouse_user_permissions
+                 WHERE user_id=u.id AND warehouse_id=11 AND can_view)
+         OR EXISTS (
+           SELECT FROM public.sites s WHERE s.country='PL' AND coalesce(s.api_status,'')<>'archived'
+             AND (u.username='michael' OR (u.role='admin' AND u.can_manage_users) OR (
+               NOT EXISTS (SELECT FROM public.user_site_exclusions WHERE user_id=u.id AND site_id=s.id)
+               AND ((btrim(u.name)<>'' AND btrim(s.manager)=btrim(u.name))
+                 OR EXISTS (SELECT FROM public.user_country_permissions WHERE user_id=u.id AND country='PL')
+                 OR EXISTS (SELECT FROM public.user_site_permissions WHERE user_id=u.id AND site_id=s.id))
+             ))
+         )
+       ))
+     )
+ )
+$$;
+
+-- 一期按协调世界时写入秒级文本。即使所有商品均为零，也以全量快照的最新时间计算冷却。
+CREATE OR REPLACE FUNCTION phase1b.stock_status()
+RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+ WITH stock AS (
+   SELECT count(*) AS total_skus, count(*) FILTER (WHERE available_quantity>0) AS in_stock_skus,
+          coalesce(sum(available_quantity),0) AS available_units, max(nullif(synced_at,'')::timestamp) AS synced
+   FROM public.oms_external_stock WHERE warehouse_id=11
+ ), timing AS (
+   SELECT *, CASE WHEN synced IS NOT NULL THEN
+     greatest(0,floor(extract(epoch FROM (clock_timestamp() - (synced AT TIME ZONE 'UTC'))))::bigint)
+   END AS age FROM stock
+ )
+ SELECT jsonb_build_object(
+   'warehouse_id',11,'total_skus',total_skus,'in_stock_skus',in_stock_skus,'available_units',available_units,
+   'last_synced_at',to_char(synced,'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+   'seconds_since_sync',age,'cooldown_remaining',greatest(0,60-age)
+ ) FROM timing
+$$;
+
+CREATE OR REPLACE FUNCTION phase1b.manual_refresh_stock(
+ p_operator_id bigint, p_items jsonb, p_cooldown_seconds integer DEFAULT 60
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+ summary jsonb;
+ remaining bigint;
+ result jsonb;
+BEGIN
+ IF p_operator_id IS NULL OR p_operator_id IN (10,11,18) OR NOT phase1b.can_sync_stock(p_operator_id)
+ THEN RAISE EXCEPTION '无权同步捷克仓库存' USING ERRCODE='42501'; END IF;
+ PERFORM pg_advisory_xact_lock(9072,602);
+ -- 拉取期间一期可能已写入更新的快照。调用方只能延长冷却，不能缩短或关闭它。
+ summary := phase1b.stock_status();
+ remaining := greatest(0,greatest(60,p_cooldown_seconds)-(summary->>'seconds_since_sync')::bigint);
+ IF remaining>0 THEN
+   RETURN summary || jsonb_build_object('throttled',true,'cooldown_remaining',remaining);
+ END IF;
+ PERFORM FROM phase1a.settings WHERE tenant='907-2' AND warehouse_id=11 FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION '捷克仓配置不符，已停止同步'; END IF;
+ result := phase1a.refresh_stock(p_items);
+ result := result || phase1b.stock_status() || jsonb_build_object('throttled',false);
+ INSERT INTO phase1b.audit(operator_id,action,details)
+ VALUES(p_operator_id,'手动同步捷克仓库存',result);
+ RETURN result;
+END $$;
+REVOKE ALL ON FUNCTION phase1b.can_sync_stock(bigint),phase1b.stock_status(),
+ phase1b.manual_refresh_stock(bigint,jsonb,integer) FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync;
+
 REVOKE ALL ON ALL TABLES IN SCHEMA phase1b FROM PUBLIC,phase1a_reader,phase1a_ingest,woo_cz02_sync,woo_analysis_app;
 GRANT USAGE ON SCHEMA phase1b TO woo_analysis_app;
 GRANT SELECT ON phase1b.sites,phase1b.all_prefixes,phase1b.holds,phase1b.receipts,phase1b.allocations TO woo_analysis_app;
 GRANT EXECUTE ON FUNCTION phase1b.configure_site(bigint,bigint,text,boolean,boolean,boolean) TO woo_analysis_app;
+GRANT EXECUTE ON FUNCTION phase1b.can_sync_stock(bigint),phase1b.stock_status(),
+ phase1b.manual_refresh_stock(bigint,jsonb,integer) TO woo_analysis_app;
 GRANT SELECT,INSERT ON phase1b.batches TO woo_analysis_app;
 GRANT SELECT,INSERT,UPDATE ON phase1b.submissions TO woo_analysis_app;
 GRANT SELECT,UPDATE(status,attempts,next_attempt_at,updated_at,message,method,verify_only) ON phase1b.woo_backfill_jobs TO woo_analysis_app;

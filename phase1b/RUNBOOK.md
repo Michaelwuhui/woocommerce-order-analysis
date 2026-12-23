@@ -41,7 +41,7 @@ git -C "$A" rev-parse HEAD > "$B/head"
 pg_dump --format=custom --lock-wait-timeout=3s -d woo_analysis -f "$B/woo.dump"
 pg_restore --list "$B/woo.dump" > "$B/catalog"
 test -s "$B/catalog"
-tar -C "$A" -cpf "$B/web.tar" app.py inv_inventory.py templates/shipping.html phase1a/sync.py
+tar -C "$A" -cpf "$B/web.tar" app.py inv_inventory.py templates/shipping.html templates/inv_inventory.html phase1a/sync.py
 cp -a "$P/sync.py" "$B/sync.py"
 cp -a "$E" "$B/woo-analysis.env"
 systemctl cat woo-analysis.service woo-cz02-1a.service > "$B/units"
@@ -52,7 +52,8 @@ sha256sum -c "$B/backup.sha256"
 确认库地址与身份、一期租户 `907-2`、仓库 `11/CZ02`、北京时区、两个启用标志、18 个有效波兰站、货到付款开关与凭据存在性。检查库存同步新鲜度及目录覆盖。最后三项权限均须为假。一期原有的站点编号、网址、国家、接口状态四列只读权限保留。备份限管理员读取，包含敏感数据，按既有异地备份制度验证可恢复。备份目录编号记入交接单。首次安装还应确认下列新路径均为空。重装时先单独备份旧包、模板、脚本和单元文件，确认停用模式的历史开关再迁移。
 
 ~~~bash
-for f in "$A/phase1b" "$A/templates/shipping_cz02.html" "$A/static/js/shipping_cz02.js" "/etc/systemd/system/$U"; do
+for f in "$A/phase1b" "$A/templates/shipping_cz02.html" "$A/static/js/shipping_cz02.js" \
+    "$A/templates/cz02_stock.html" "$A/static/js/cz02_stock.js" "/etc/systemd/system/$U"; do
     test ! -e "$f"
 done
 db -c "select to_regnamespace('phase1b'),to_regnamespace('phase1b_disabled');"
@@ -96,12 +97,12 @@ sha256sum /run/woo-1b/import.json
 ~~~bash
 cd "$A"
 install -d -m 0755 phase1b phase1b/data
-for f in __init__.py api.py store.py service.py rules.py transport.py woo.py worker.py import_local_uploaded.py migration.sql switches.sql rollback.sql woo-cz02-1b-worker.service RUNBOOK.md; do
+for f in __init__.py api.py store.py service.py rules.py transport.py stock.py woo.py worker.py import_local_uploaded.py migration.sql switches.sql rollback.sql woo-cz02-1b-worker.service RUNBOOK.md; do
     install -m 0644 "$R/phase1b/$f" "phase1b/$f"
 done
 install -m 0644 "$R/phase1b/data/inpost_points_pl.json.gz" phase1b/data/
-install -m 0644 "$R/templates/shipping_cz02.html" templates/
-install -m 0644 "$R/static/js/shipping_cz02.js" static/js/
+install -m 0644 "$R/templates/shipping_cz02.html" "$R/templates/cz02_stock.html" templates/
+install -m 0644 "$R/static/js/shipping_cz02.js" "$R/static/js/cz02_stock.js" static/js/
 test -r phase1a/cz02_catalog.json
 "$A/venv/bin/python" -B -c 'from phase1b.rules import catalog,lockers; print(len(catalog()),len(lockers()[0]))'
 db -f phase1b/migration.sql
@@ -111,6 +112,7 @@ db -c "select has_schema_privilege('woo_cz02_sync','phase1b','USAGE'),
 install -m 0644 "$R/phase1a/sync.py" phase1a/sync.py
 install -m 0644 "$R/phase1a/sync.py" "$P/sync.py"
 install -m 0644 "$R/templates/shipping.html" templates/shipping.html
+install -m 0644 "$R/templates/inv_inventory.html" templates/inv_inventory.html
 install -m 0644 "$R/inv_inventory.py" inv_inventory.py
 install -m 0644 "$R/app.py" app.py
 install -m 0644 "phase1b/$U" "/etc/systemd/system/$U"
@@ -201,6 +203,14 @@ SELECT r.order_id,r.applied_at FROM phase1a.receipts r
  WHERE r.applied_at>=:'cutover'::timestamptz AND c.auto_woo_backfill_enabled AND j.order_id IS NULL;
 SQL
 ~~~
+
+### 手动同步捷克仓库存
+
+已安装二期的环境单独更新库存按钮时，先核对一期已安装 `phase1a.refresh_stock(jsonb)` 及持续零库存时间戳修复。同步发布二期的 `api.py`、`stock.py`、`transport.py`、迁移与回滚脚本，主应用的 `app.py`、`inv_inventory.py`，以及上列四个模板和两个网页脚本。复用网页现有的签名盐与数据库身份。保留站点开关、定时器与队列，不需要重新导入仓单。
+
+用只读查询核对 `phase1b.stock_status()` 与 11 号仓台账汇总。网页角色应能执行二期库存函数，且仍无一期模式使用权。手动同步和定时入账共用最近一次库存时间。60 秒内再次点击只刷新显示，超过 45 分钟未更新时显示琥珀色提醒。遇到上游拒绝或异常快照时，核实原库存和时间戳仍在，再检查签名凭据和仓库配置。遇到部分重排失败时，核对缺货订单及后台补货任务，避免重复推仓。
+
+仅撤回按钮时还原本次变更的页面和应用代码即可。`phase1b/rollback.sql` 会停用整个二期，包含推仓和回填，仅在整体回退时使用。两种回退均保留已入账库存、履约结果和审计。
 
 ## 七、紧急停写与无损回滚
 

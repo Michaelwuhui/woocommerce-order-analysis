@@ -3,10 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor, wait
 import os
 from pathlib import Path
+import re
 from time import monotonic
 
 import requests
-from phase1a.core import STATUS, body, envelope
+from phase1a.core import STATUS, STOCK, body, envelope, invalid
 
 CREATE = '/api/open/v2/invoice/create'
 BASE = 'https://cod.wy-spd.com/apicall'
@@ -56,7 +57,40 @@ class Provider:
             or any(result.get(k) for k in ('errorMsg', 'errorMessage', 'failMessage'))
         ):
             raise Unavailable('跨速达未确认请求结果')
+        if path == STOCK and (result['code'] != '1' or invalid(result) or result.get('error')):
+            raise Unavailable('跨速达库存应答异常，已保留原库存')
         return result.get('datas')
+
+    def fetch_inventory(self, deadline=None):
+        """只取捷克仓完整快照。缺失行会被一期归零，任何异常都必须整批拒收。"""
+        if deadline is None:
+            deadline = monotonic() + 8
+        budget = deadline - monotonic()
+        if budget <= 0:
+            raise Unavailable('捷克仓库存查询超时，请稍后重试')
+        # 连接和分段读取的超时各自计时，另限整次请求的等待时间。迟到的只读结果不参与入账。
+        call = _READERS.submit(self._post, STOCK, body(STOCK, []), (min(3, budget), min(8, budget)))
+        try:
+            rows = call.result(timeout=max(0, deadline - monotonic()))
+        except TimeoutError:
+            call.cancel()
+            raise Unavailable('捷克仓库存查询超时，请稍后重试') from None
+        if not isinstance(rows, list) or not rows:
+            raise Unavailable('跨速达未返回有效库存，已保留原库存')
+        seen = set()
+        for row in rows:
+            if not isinstance(row, dict) or invalid(row) or row.get('error'):
+                raise Unavailable('跨速达库存明细异常或仓库不符，已保留原库存')
+            barcode = row.get('product_sku_barcode', row.get('productSkuBarcode'))
+            code = barcode.strip().upper() if isinstance(barcode, str) else ''
+            if not re.fullmatch('[A-Z0-9][A-Z0-9_-]{1,63}', code) or code in seen:
+                raise Unavailable('跨速达库存条码无效或重复，已保留原库存')
+            seen.add(code)
+            for field in ('quantity', 'available_quantity', 'lock_quantity'):
+                value = row.get(field, 0 if field == 'lock_quantity' else None)
+                if not re.fullmatch('[0-9]{1,19}', str(value)) or int(value) > 9223372036854775807:
+                    raise Unavailable('跨速达库存数量缺失或无效，已保留原库存')
+        return rows
 
     def _lookup(self, refs, timeout):
         rows = self._post(STATUS, body(STATUS, refs), timeout)

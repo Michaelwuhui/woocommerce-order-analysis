@@ -1,0 +1,12 @@
+<button type="button" id="czStockSync" class="btn btn-sm btn-outline-info">🔄 同步捷克仓库存</button>
+<span id="czStockStatus" class="small text-light" aria-live="polite">正在读取捷克仓库存…</span>
+<style>
+    #czBar[hidden] { display: none !important; }
+    #czBar > * { max-width: 100%; min-width: 0; }
+    #czStockStatus, #czNotice { overflow-wrap: anywhere; }
+    #czNotice:empty { display: none; }
+    @media (max-width: 600px) {
+        #czStockSync, #czStockStatus { width: 100%; }
+        #czStockSync { min-height: 40px; }
+    }
+</style>
