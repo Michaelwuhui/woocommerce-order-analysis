@@ -166,6 +166,98 @@ def test_shipping_page(width, height, db, client, seed, provider, queue, run_wor
 
 
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+def test_manual_locker_dialog(width, height, db, client, seed, provider, run_worker):
+    index = 15600 if width > 400 else 15610
+    oid, other = seed(index), seed(index + 1, locker='NEW999ZZ')
+    db.execute("""UPDATE orders SET shipping_lines='[{"method_id":"inpost_paczkomaty:4"}]',
+               billing=(billing::jsonb || '{"postcode":"63-200"}'::jsonb)::text,
+               customer_note='Proszę wysłać do paczkomatu JRC01M, dziękuję!' WHERE id=%s""", (oid,))
+    db.execute("UPDATE orders SET billing=(billing::jsonb - 'postcode')::text WHERE id=%s", (other,))
+    errors = []
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport=dict(width=width, height=height), locale='zh-CN')
+        page.set_default_timeout(7500)
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        offline_routes(page, client(), Path(os.environ['CZ02_ASSETS']).resolve(), errors)
+        dialog = page.locator('#czDialog')
+        button = dialog.locator('[data-use]')
+        field = dialog.locator(f'[data-code="{oid}"]')
+        submit = dialog.locator('#czSubmit')
+
+        def shot(label):
+            for box in (dialog, dialog.locator('#czBody')):
+                assert box.evaluate('(d) => d.scrollWidth <= d.clientWidth && d.offsetHeight <= innerHeight')
+            if os.environ.get('CZ02_EVIDENCE'):
+                dialog.screenshot(path=str(Path(os.environ['CZ02_EVIDENCE']) / f'{width}-{label}.png'))
+
+        try:
+            page.goto('http://127.0.0.1/shipping')
+            page.locator(f'[data-oid="{oid}"] [data-cz=preview]').click()
+            expect(dialog.locator('[data-note-code]')).to_contain_text('填入 JRC01M')
+            expect(dialog.locator('[data-fix] option')).to_have_count(5)
+            expect(field).to_be_hidden()
+            expect(submit).to_be_disabled()
+            dialog.locator('[data-fix]').select_option('manual')
+            expect(field).to_be_focused()
+            field.fill('ZZ999X')
+            expect(dialog.locator('.cz-manual small')).to_contain_text('不在白名单')
+            expect(button).to_be_disabled()
+            shot('柜号不在白名单')
+            dialog.locator('[data-note-code]').click()
+            expect(field).to_have_value('JRC01M')
+            expect(button).to_be_enabled()
+            expect(dialog.locator('.cz-manual small')).to_contain_text('63-200 Jarocin')
+            field.fill('JRC01M!')
+            expect(button).to_be_disabled()
+            field.fill('  jrc01m  ')
+            expect(button).to_be_enabled()
+            expect(dialog.locator('.cz-manual small')).to_contain_text('在白名单中')
+            assert not provider.reads and not provider.creates
+            shot('手输柜号校验')
+            button.click()
+            expect(dialog.locator('[data-undo]')).to_be_visible()
+            expect(dialog.locator('[data-select]')).not_to_be_checked()
+            expect(dialog).to_contain_text('白名单柜址')
+            dialog.locator('[data-undo]').click()
+            expect(field).to_have_value('  jrc01m  ')
+            expect(button).to_be_enabled()
+            expect(submit).to_be_disabled()
+            dialog.locator('#czClose').click()
+
+            for key in (oid, other):
+                page.locator(f'[data-oid="{key}"] .cz-choice').check()
+            page.locator('#czBatch').click()
+            expect(field).to_be_hidden()
+            second = dialog.locator(f'[data-code="{other}"]')
+            expect(second).to_be_visible()
+            second.fill('pop-waw640')
+            expect(second.locator('..').locator('[data-use]')).to_be_enabled()
+            dialog.locator('[data-note-code]').click()
+            first_use = field.locator('..').locator('[data-use]')
+            expect(first_use).to_be_enabled()
+            first_use.click()
+            expect(dialog.locator('[data-undo]')).to_be_visible()
+            expect(second).to_have_value('pop-waw640')
+            expect(second.locator('..').locator('[data-use]')).to_be_enabled()
+            expect(dialog.locator('[data-select]')).to_have_count(1)
+            dialog.locator('#czReviewed').check()
+            expect(submit).to_be_disabled()
+            dialog.locator(f'[data-select="{oid}"]').check()
+            expect(submit).to_be_enabled()
+            shot('手输柜号复核')
+            submit.click()
+            expect(dialog.locator('progress')).to_be_visible()
+            assert run_worker()
+            expect(dialog.locator('#czTitle')).to_contain_text('1/1', timeout=10000)
+            assert len(provider.creates) == 1 and provider.creates[0]['polandParcelLocker'] == 'JRC01M'
+            assert not db.execute('SELECT FROM phase1b.submissions WHERE order_id=%s', (other,)).fetchone()
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 def test_stock_pages(width, height, db, client, seed, stock_http):
     assets = Path(os.environ['CZ02_ASSETS']).resolve()
     oid = seed(9401 if width > 400 else 9402, sku='9K-SW', minutes=1)

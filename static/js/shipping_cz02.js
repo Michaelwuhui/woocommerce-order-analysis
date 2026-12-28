@@ -5,7 +5,8 @@ const Cz02 = (() => {
     const readStock = el('czStockSync') ? initCz02Stock(() => loadOrders()) : null;
     if (!dialog) return {reset, row: () => '', filter: orders => orders};
     const selected = new Set();
-    let ids = [], replacements = {}, preview = null, generation = 0, submitting = false;
+    let ids = [], replacements = {}, manualLockers = {}, preview = null, generation = 0, submitting = false;
+    const drafts = new Map();
     const labels = {
         queued: '等待推仓', submitting: '正在推送', submitted: '📦 已推捷克02仓 · 待打包出库',
         blocked: '执行前拦截', unknown_outcome: '⚠️ 待回读核实', outbound: '已出库',
@@ -69,6 +70,58 @@ const Cz02 = (() => {
     function validate() {
         el('czSubmit').disabled = submitting || !preview || !el('czReviewed').checked || !choices().length;
     }
+    function lockerEditor(row) {
+        const id = esc(row.order_id), visible = !row.suggestions.length || drafts.has(row.order_id);
+        let html = '';
+        if (row.note_lockers?.length) {
+            html += '<div class="cz-hints">留言中识别到白名单柜号，请核对买家原意' +
+                row.note_lockers.map(point => '<button type="button" class="btn btn-sm btn-outline-info" data-note-code="' +
+                    esc(point.code) + '">填入 ' + esc(point.code) + ' · ' + esc(point.address) + '</button>').join('') + '</div>';
+        }
+        if (row.suggestions.length) {
+            html += '<select class="form-select form-select-sm" data-fix="' + id +
+                '" aria-label="改选推荐柜号"><option value="">原柜 ' + esc(row.original || '缺失') +
+                ' · 请选择替换柜号</option>' + row.suggestions.map(s => '<option value="' + esc(s.code) +
+                '">' + esc(s.code + ' · ' + s.address) + '</option>').join('') +
+                '<option value="manual"' + (visible ? ' selected' : '') + '>手动输入柜号…</option></select>';
+        }
+        return html + '<div class="cz-manual"' + (visible ? '' : ' hidden') + '>' +
+            '<input type="text" class="form-control form-control-sm" placeholder="手动输入柜号" aria-label="手动输入柜号" ' +
+            'autocomplete="off" autocapitalize="characters" spellcheck="false" data-code="' + id +
+            '" value="' + esc(drafts.get(row.order_id)) + '">' +
+            '<button type="button" class="btn btn-sm btn-outline-info" data-use disabled>使用此柜</button>' +
+            '<small role="status">输入完整柜号后自动核对白名单</small></div>';
+    }
+    function checkCode(input, delay = 300) {
+        const box = input.closest('.cz-manual'), button = box.querySelector('[data-use]');
+        const hint = box.querySelector('small'), id = input.dataset.code, code = input.value.trim();
+        drafts.set(id, input.value);
+        button.disabled = true;
+        clearTimeout(input.checkTimer);
+        const version = input.checkVersion = (input.checkVersion || 0) + 1;
+        const current = () => input.isConnected && dialog.open && !box.hidden && version === input.checkVersion;
+        function report(message, style = '') {
+            hint.className = style;
+            hint.textContent = message;
+        }
+        if (!code) return report('输入完整柜号后自动核对白名单');
+        if (!/^[a-zA-Z0-9-]{2,32}$/.test(code)) return report('请输入完整柜号，仅限英文字母、数字和短横线', 'text-warning');
+        report('正在核对白名单…');
+        input.checkTimer = setTimeout(async () => {
+            if (!current()) return;
+            try {
+                const point = await api('check-locker', {order_id:id, code});
+                if (!current()) return;
+                if (!point.valid || point.code !== code.toUpperCase())
+                    return report(point.message || '柜号未通过校验，请重新输入', 'text-warning');
+                report('✓ 在白名单中 · ' + point.code + ' · ' + point.address, 'text-success');
+                button.dataset.use = point.code;
+                button.disabled = false;
+            } catch (err) {
+                if (current()) report(err.name === 'Error' ? err.message : '校验失败，请重新输入柜号', 'text-warning');
+            }
+        }, delay);
+    }
     function draw(result) {
         const groups = [
             ['✅ 可立即推送', ['ready']], ['🟡 需人工确认冷静期或改选推荐柜号', ['warning','needs_locker_fix']],
@@ -85,16 +138,17 @@ const Cz02 = (() => {
                     esc(r.invoice_code || r.order_id) + (warn ? ' · 核对撤单邮件后勾选确认' : '') + '</label>';
                 if (r.channel) html += '<p>' + esc(r.channel) + ' ' + esc(r.locker) + ' · ' + r.units +
                     ' 支 · 代收 ' + esc(r.amount) + ' 兹罗提</p>';
+                if (r.locker_address) html += '<p class="text-success">✓ 白名单柜址 · ' + esc(r.locker_address) + '</p>';
                 if (r.message) html += '<p>' + esc(r.message) + ' ' + esc(r.tracking_number) + '</p>';
+                if (r.locker_note) html += '<p class="cz-note">客户留言　' + esc(r.locker_note) + '</p>';
                 if (warn) html += '<div class="text-warning">' + esc(r.warnings.join(' · ')) + '</div>';
-                if (r.suggestions?.length) html += '<select class="form-select form-select-sm" data-fix="' + id +
-                    '" aria-label="改选推荐柜号"><option value="">原柜 ' + esc(r.original || '缺失') +
-                    ' · 请选择替换柜号</option>' + r.suggestions.map(s => '<option value="' + esc(s.code) +
-                    '">' + esc(s.code + ' · ' + s.address) + '</option>').join('') + '</select>';
-                if (replacements[r.order_id]) html += '<button class="btn btn-sm btn-link" data-undo="' + id + '">撤销换柜</button>';
+                if (r.group === 'needs_locker_fix') html += lockerEditor(r);
+                if (replacements[r.order_id] || manualLockers[r.order_id])
+                    html += '<button class="btn btn-sm btn-link" data-undo="' + id + '">撤销换柜</button>';
                 return html + '</article>';
             }).join('') + '</section>';
         }).join('');
+        body.querySelectorAll('[data-code]').forEach(input => { if (input.value) checkCode(input); });
         el('czReview').hidden = el('czSubmit').hidden = false;
         validate();
     }
@@ -108,7 +162,7 @@ const Cz02 = (() => {
         el('czReview').hidden = el('czSubmit').hidden = true;
         if (!dialog.open) dialog.showModal();
         try {
-            const result = await api('preview', {order_ids:ids, replacements});
+            const result = await api('preview', {order_ids:ids, replacements, manual_lockers:manualLockers});
             if (generation !== token) return;
             preview = result;
             draw(result);
@@ -121,6 +175,8 @@ const Cz02 = (() => {
     function start(orderIds) {
         ids = orderIds;
         replacements = {};
+        manualLockers = {};
+        drafts.clear();
         preflight();
     }
     async function poll(batch, token) {
@@ -150,7 +206,8 @@ const Cz02 = (() => {
         el('czReview').hidden = el('czSubmit').hidden = true;
         body.textContent = '正在锁定订单并复核…';
         try {
-            const data = await api('submit', {order_ids:ids, replacements, selected:picked, confirmed_warnings:confirmed,
+            const data = await api('submit', {order_ids:ids, replacements, manual_lockers:manualLockers,
+                selected:picked, confirmed_warnings:confirmed,
                 reviewed:true, payload_hash:preview.payload_hash});
             preview = null;
             poll(data.batch_id, generation);
@@ -166,14 +223,47 @@ const Cz02 = (() => {
     el('czClose').onclick = () => dialog.close();
     dialog.onclose = () => { ++generation; if (!preview) loadOrders(); };
     el('czReviewed').onchange = validate;
+    body.oninput = e => {
+        if (e.target.dataset.code) checkCode(e.target);
+    };
     body.onchange = e => {
-        if (e.target.dataset.fix && e.target.value) {
-            replacements[e.target.dataset.fix] = e.target.value;
+        const id = e.target.dataset.fix;
+        if (!id) return validate();
+        const box = e.target.closest('article').querySelector('.cz-manual');
+        const input = box.querySelector('input');
+        box.hidden = e.target.value !== 'manual';
+        if (!box.hidden) {
+            input.focus();
+            checkCode(input);
+        } else if (e.target.value) {
+            replacements[id] = e.target.value;
+            drafts.delete(id);
             preflight();
-        } else validate();
+        } else {
+            input.value = '';
+            drafts.delete(id);
+        }
     };
     body.onclick = e => {
-        if (e.target.dataset.undo) { delete replacements[e.target.dataset.undo]; preflight(); }
+        const {undo, noteCode, use} = e.target.dataset;
+        if (undo) {
+            delete replacements[undo];
+            delete manualLockers[undo];
+            return preflight();
+        }
+        if (!noteCode && !use) return;
+        const article = e.target.closest('article'), input = article.querySelector('[data-code]');
+        if (noteCode) {
+            const select = article.querySelector('[data-fix]');
+            if (select) select.value = 'manual';
+            input.closest('.cz-manual').hidden = false;
+            input.value = noteCode;
+            input.focus();
+            checkCode(input, 0);
+        } else if (!e.target.disabled && use === input.value.trim().toUpperCase()) {
+            manualLockers[input.dataset.code] = use;
+            preflight();
+        }
     };
     if (el('czBatch')) el('czBatch').onclick = () => start([...selected]);
     el('czFilter').onchange = () => { selected.clear(); count(); renderPendingOrders(pendingOrdersCache); };

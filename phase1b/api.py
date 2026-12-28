@@ -75,7 +75,7 @@ def protect(action):
                 require(isinstance(data, dict), '请提交有效的订单信息')
             with store.connect() as db:
                 db.execute("SET LOCAL lock_timeout='700ms'")
-                if action.__name__ == 'preview':
+                if action.__name__ in ('preview', 'check_locker'):
                     db.execute("SET LOCAL statement_timeout='1200ms'")
                 result = action(db, int(current_user.id), data, start, **kwargs)
             return jsonify(result)
@@ -93,6 +93,14 @@ def protect(action):
     return call
 
 
+def manual_code(value):
+    require(
+        isinstance(value, str) and re.fullmatch('[A-Za-z0-9-]{2,32}', value.strip()),
+        '请输入完整的柜号，仅限英文字母、数字和短横线',
+    )
+    return value.strip().upper()
+
+
 def selection(data):
     ids, fixes = data.get('order_ids'), data.get('replacements', {})
     require(
@@ -108,7 +116,12 @@ def selection(data):
         and all(isinstance(s, str) and re.fullmatch('[A-Z0-9-]{2,32}', s) for s in fixes.values()),
         '替换柜号格式错误',
     )
-    return ids, fixes
+    manual = data.get('manual_lockers', {})
+    require(
+        isinstance(manual, dict) and manual.keys() <= set(ids) and manual.keys().isdisjoint(fixes),
+        '手输柜号须对应本批订单，不能同时改选推荐柜',
+    )
+    return ids, fixes | {oid: manual_code(code) for oid, code in manual.items()}, set(manual)
 
 
 def secret():
@@ -116,18 +129,25 @@ def secret():
     return key.encode() if isinstance(key, str) else key
 
 
+@bp.post('/check-locker')
+@protect
+def check_locker(db, uid, data, start):
+    ids, _, _ = selection(dict(order_ids=[data.get('order_id')]))
+    return service.check_locker(db, uid, ids[0], manual_code(data.get('code')))
+
+
 @bp.post('/preview')
 @protect
 def preview(db, uid, data, start):
-    ids, fixes = selection(data)
-    return service.prepare(db, uid, ids, fixes, Provider(), secret(), deadline=start + 1.8)[0]
+    ids, fixes, manual = selection(data)
+    return service.prepare(db, uid, ids, fixes, Provider(), secret(), manual_ids=manual, deadline=start + 1.8)[0]
 
 
 @bp.post('/submit')
 @protect
 def submit(db, uid, data, start):
-    ids, fixes = selection(data)
-    return service.enqueue(db, uid, ids, fixes, Provider(), secret(), data)
+    ids, fixes, manual = selection(data)
+    return service.enqueue(db, uid, ids, fixes, Provider(), secret(), data, manual_ids=manual)
 
 
 @bp.get('/batch/<batch_id>')
@@ -143,14 +163,14 @@ def batch(db, uid, data, start, batch_id):
 @bp.post('/reread')
 @protect
 def reread(db, uid, data, start):
-    ids, _ = selection(dict(order_ids=[data.get('order_id')]))
+    ids, _, _ = selection(dict(order_ids=[data.get('order_id')]))
     return service.reread(db, uid, ids[0], Provider())
 
 
 @bp.post('/retry')
 @protect
 def retry(db, uid, data, start):
-    ids, _ = selection(dict(order_ids=[data.get('order_id')]))
+    ids, _, _ = selection(dict(order_ids=[data.get('order_id')]))
     return service.retry(db, uid, ids[0], data.get('checked'))
 
 

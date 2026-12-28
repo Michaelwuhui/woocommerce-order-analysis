@@ -184,6 +184,111 @@ def test_scope_warning_stock_and_lockers(client, seed, queue, provider, db):
     assert queue([seed(3014, site=4)], uid=42, post=False)[1]['rows'][0]['group'] == 'blocked'
 
 
+def test_manual_locker_lookup_and_push(db, client, seed, provider, run_worker):
+    oid = seed(15577)
+    db.execute("""UPDATE orders SET shipping_lines='[{"method_id":"inpost_paczkomaty:4"}]',
+               customer_note='Proszę o jrc01m. Nie CIL01M.' WHERE id=%s""", (oid,))
+    c = client()
+    data = dict(order_ids=[oid])
+    first = c.post(BASE + 'preview', json=data).json['rows'][0]
+    assert first['group'] == 'needs_locker_fix' and first['original'] == ''
+    assert [p['code'] for p in first['note_lockers']] == ['JRC01M', 'CIL01M']
+    assert 'JRC01M' not in {p['code'] for p in first['suggestions']}
+    check = dict(order_id=oid, code='  jRc01m  ')
+    assert c.post(BASE + 'check-locker', json=check).json == dict(
+        valid=True, code='JRC01M', address='NSZZ Solidarności 8, 63-200 Jarocin'
+    )
+    bad = c.post(BASE + 'check-locker', json=check | dict(code='ZZ999X')).json
+    assert bad['valid'] is False and '不在白名单' in bad['message']
+    assert not provider.reads and not provider.creates
+    assert not db.execute('SELECT FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+    data['manual_lockers'] = {oid: check['code']}
+    preview = c.post(BASE + 'preview', json=data).json
+    row = preview['rows'][0]
+    assert row['group'] == 'warning' and row['locker'] == 'JRC01M' and '手动指定' in row['warnings'][0]
+    assert row['locker_address'] == 'NSZZ Solidarności 8, 63-200 Jarocin'
+    assert row['locker_note'] == first['locker_note'] == 'Proszę o jrc01m. Nie CIL01M.'
+    data.update(selected=[oid], reviewed=True, payload_hash=preview['payload_hash'])
+    assert c.post(BASE + 'submit', json=data).status_code == 409
+    data['confirmed_warnings'] = [oid]
+    assert c.post(BASE + 'submit', json=data | dict(manual_lockers={oid: 'CIL01M'})).status_code == 409
+    assert c.post(BASE + 'submit', json=data).status_code == 200
+    audit = db.execute('SELECT operator_id,details FROM phase1b.audit WHERE order_id=%s', (oid,)).fetchone()
+    assert audit['operator_id'] == 2 and audit['details']['manual_locker'] is True
+    assert audit['details']['replacement'] == 'JRC01M' and not audit['details']['original']
+    assert first['locker_note'] not in str(audit['details'])
+    assert run_worker()
+    assert len(provider.creates) == 1
+    payload = provider.creates[0]
+    assert payload['polandParcelLocker'] == 'JRC01M' and payload['channelCode'] == '欧洲备货-55ZTG'
+    assert payload['zipCode'] == '63-200' and payload['city'] == 'Jarocin'
+    assert first['locker_note'] not in str(payload)
+    assert c.post(BASE + 'check-locker', json=check).status_code == 409
+    assert c.post(BASE + 'submit', json=data).status_code == 409
+    assert len(provider.creates) == 1
+
+
+def test_manual_locker_permissions_and_invalid_input(db, client, seed, provider):
+    import app
+
+    oid = seed(15578, locker='NEW999ZZ')
+    other = seed(15579, site=16, locker='NEW999ZZ')
+    c = client()
+    check = dict(order_id=oid, code='POP-WAW640')
+    assert app.app.test_client().post(BASE + 'check-locker', json=check).status_code == 403
+    for uid in (10, 11, 18, 63, 16):
+        assert client(uid).post(BASE + 'check-locker', json=check).status_code == 403
+    assert c.post(BASE + 'check-locker', json=check | dict(order_id=other)).status_code == 403
+    for invalid in (None, 123456, {}, '', 'X' * 33, 'ABC X', 'CWI02M, 地址', 'ß999M'):
+        assert c.post(BASE + 'check-locker', json=check | dict(code=invalid)).status_code == 409
+        assert c.post(BASE + 'preview', json=dict(order_ids=[oid], manual_lockers={oid:invalid})).status_code == 409
+    for fixes in ([], {other:'JRC01M'}, {oid:'JRC01M'}):
+        assert c.post(BASE + 'preview', json=dict(
+            order_ids=[oid], manual_lockers=fixes, replacements={oid:'BCE01M'}
+        )).status_code == 409
+    for locked in (seed(15580), seed(15581, locker='CWI02M')):
+        assert c.post(BASE + 'check-locker', json=check | dict(order_id=locked)).status_code == 409
+        r = c.post(BASE + 'preview', json=dict(order_ids=[locked], manual_lockers={locked:'JRC01M'}))
+        assert r.json['rows'][0]['group'] == 'blocked'
+    for patch in (dict(replacements={oid:'POP-WAW640'}), dict(manual_lockers={oid:'ZZ999X'})):
+        data = dict(order_ids=[oid], **patch)
+        preview = c.post(BASE + 'preview', json=data).json
+        assert preview['rows'][0]['group'] == 'blocked'
+        data.update(selected=[oid], reviewed=True, confirmed_warnings=[oid], payload_hash=preview['payload_hash'])
+        assert c.post(BASE + 'submit', json=data).status_code == 409
+    assert not provider.reads and not provider.creates
+    assert not db.execute('SELECT FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+
+
+def test_manual_locker_rechecked_before_create(db, client, seed, provider, run_worker, monkeypatch):
+    from phase1b import rules
+
+    oid = seed(15582, locker='NEW999ZZ')
+    c = client()
+    data = dict(order_ids=[oid], manual_lockers={oid:'POP-WAW640'})
+    preview = c.post(BASE + 'preview', json=data).json
+    data.update(selected=[oid], reviewed=True, confirmed_warnings=[oid], payload_hash=preview['payload_hash'])
+    assert c.post(BASE + 'submit', json=data).status_code == 200
+    monkeypatch.delitem(rules.lockers()[0], 'POP-WAW640')
+    assert run_worker() and not provider.creates
+    row = db.execute('SELECT status,message FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+    assert row['status'] == 'blocked' and '不在白名单' in row['message']
+
+
+def test_manual_locker_existing_warehouse_order_is_adopted_only(db, client, seed, provider):
+    oid = seed(15583, locker='NEW999ZZ')
+    c = client()
+    provider.insert('strefa15583', '15583'.zfill(24))
+    data = dict(order_ids=[oid], manual_lockers={oid:'POP-WAW640'})
+    preview = c.post(BASE + 'preview', json=data).json
+    row = preview['rows'][0]
+    assert row['group'] == 'adopted_remote' and '不会修改已有仓单' in row['message']
+    data.update(selected=[oid], reviewed=True, confirmed_warnings=[oid], payload_hash=preview['payload_hash'])
+    assert c.post(BASE + 'submit', json=data).status_code == 200
+    record = db.execute('SELECT origin,status FROM phase1b.submissions WHERE order_id=%s', (oid,)).fetchone()
+    assert record == dict(origin='adopted_remote', status='submitted') and not provider.creates
+
+
 def test_batch_25_preview(client, provider, seed):
     ids = [seed(3200 + i, display=13200 + i) for i in range(25)]
     start = time.monotonic()
