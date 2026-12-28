@@ -47,8 +47,16 @@
         font-size:14px; overflow-wrap:anywhere; }
     #czBody article p { margin:6px 0 0; color:#cbd5e1; }
     #czBody article select { max-width:100%; margin-block:10px 0; }
+    #czBody article .cz-note { padding:8px 10px; white-space:pre-wrap; max-height:7em; overflow:auto;
+        background:#172235; border-left:3px solid #637c9e; border-radius:4px; }
+    #czBody .cz-hints { display:grid; gap:6px; margin-top:10px; color:#bfdbfe; font-size:13px; }
+    #czBody .cz-hints button { text-align:left; white-space:normal; overflow-wrap:anywhere; }
+    #czBody .cz-manual { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 8px; margin-top:10px; }
+    #czBody .cz-manual input { min-width:0; text-transform:uppercase; }
+    #czBody .cz-manual small { grid-column:1/-1; color:#cbd5e1; }
+    #czBody .cz-manual small.text-success, #czBody p.text-success { color:#71e6b0 !important; }
     #czBody progress { display:block; width:100%; margin:16px 0; accent-color:#5aabff; }
-    #czDialog input, .cz-choice { width:18px; height:18px; accent-color:#60a5fa; vertical-align:middle; margin-right:6px; }
+    #czDialog input[type=checkbox], .cz-choice { width:18px; height:18px; accent-color:#60a5fa; vertical-align:middle; margin-right:6px; }
     .cz-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:6px; max-width:245px; }
     .cz-actions .badge { white-space:normal; line-height:1.5; text-align:left; }
     .cz-copy { font:12px monospace; cursor:pointer; color:#9ecbff; border:0; padding:4px; background:#132946; border-radius:5px; }
@@ -56,6 +64,8 @@
         #czDialog header, #czDialog footer, #czBody { padding:12px; }
         #czSubmit, #czBatch, #czFilter { width:100% !important; }
         #czDialog h5 { font-size:17px; }
+        #czBody .cz-manual input { font-size:16px; }
+        #czBody .cz-manual button, #czBody .cz-hints button, #czBody [data-fix] { min-height:40px; }
         .cz-actions { min-width:204px; }
     }
 </style>

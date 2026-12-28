@@ -40,9 +40,8 @@ class Blocked(ValueError):
 
 class LockerFix(Blocked):
     def __init__(self, code, candidates):
-        super().__init__(
-            '柜号不在白名单，请核对并选择推荐柜号' if candidates else '附近无可用柜号，请先与买家核对地址'
-        )
+        issue = '原柜号不在白名单' if code else '订单缺少柜号'
+        super().__init__(issue + ('，请改选推荐柜或手动输入柜号' if candidates else '，暂无推荐柜，请核对后手动输入柜号'))
         self.code = code
         self.candidates = candidates
 
@@ -80,6 +79,26 @@ def lockers():
 def suggestions(postcode):
     _, areas = lockers()
     return (areas.get(postcode) or areas.get(postcode[:4], []))[:3]
+
+
+def locker_info(code):
+    point = lockers()[0].get(code)
+    if point:
+        street, city, postal = point[:3]
+        return dict(code=code, address=f'{street}, {postal} {city}')
+
+
+def note_lockers(note):
+    """只展示留言中完整命中的柜号，禁止据此自动选柜或变更配送方式。"""
+    result = {}
+    for match in re.finditer(r'(?<![\w@-])[a-zA-Z0-9-]{2,32}(?![\w@-])', note or ''):
+        code = match[0].upper()
+        point = locker_info(code)
+        if point:
+            result[code] = point
+            if len(result) == 5:
+                break
+    return list(result.values())
 
 
 def province_for(postcode):
@@ -188,7 +207,7 @@ def identify_remote(refs, found):
     return dict(remote_code=row['invoiceCode'], tracking_number=row['pickCode'], remote_status=status)
 
 
-def destination(order, replacement):
+def destination(order, replacement, *, allow_manual=False):
     bill = parse(order['billing'], dict)
     ship = parse(order['shipping'] or {}, dict)
     lines = parse(order['shipping_lines'] or [], list)
@@ -233,11 +252,11 @@ def destination(order, replacement):
     if pickup:
         points, _ = lockers()
         if original not in points:
-            province_for(postal)
-            choices = suggestions(postal)
+            choices = suggestions(postal) if re.fullmatch(r'[0-9]{2}-[0-9]{3}', postal) else []
             if not replacement:
                 raise LockerFix(original, choices)
-            require(replacement in {item['code'] for item in choices}, '替换柜号不在本单推荐范围内')
+            require(replacement in points, '输入的柜号不在白名单，请核对后重新输入')
+            require(allow_manual or replacement in {item['code'] for item in choices}, '替换柜号不在本单推荐范围内')
             locker = replacement
         else:
             require(not replacement, '原柜号已有效，禁止替换')
@@ -269,7 +288,7 @@ def destination(order, replacement):
     return result, original
 
 
-def build(order, *, now, duplicate=False, replacement=None):
+def build(order, *, now, duplicate=False, replacement=None, allow_manual=False):
     require(
         order['country'] == 'PL' and order['web_push_enabled'] and order['ready'], '站点未开放推仓或同步未就绪'
     )
@@ -293,7 +312,7 @@ def build(order, *, now, duplicate=False, replacement=None):
         require(sku and type(qty) is int and qty > 0, '商品不在捷克仓标准目录内或数量无效')
         demand[sku] += qty
     require(demand, '订单无商品明细')
-    dest, original = destination(order, replacement)
+    dest, original = destination(order, replacement, allow_manual=allow_manual)
     warnings = []
     if now - created(order) < timedelta(hours=2):
         warnings.append('距下单未满 2 小时冷静期')

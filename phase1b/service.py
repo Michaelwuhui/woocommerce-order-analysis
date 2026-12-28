@@ -9,11 +9,25 @@ from time import monotonic
 from uuid import uuid4
 
 from . import store
-from .rules import Blocked, LockerFix, build, codes, digest, identify_remote, require
+from .rules import Blocked, LockerFix, build, codes, digest, identify_remote, locker_info, note_lockers, require
 from .transport import Unavailable
 
 
-def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=None, worker=False):
+def check_locker(db, uid, oid, code):
+    """仅校验当前可补柜号的订单，不查跨速达、不改订单。"""
+    (order,) = store.fetch_orders(db, [oid], store.scope(db, uid))
+    require(not order['ambiguous'] and order['submission'] in (None, 'blocked'), '订单已锁定或编号冲突，请重新预检')
+    try:
+        build(order, now=datetime.now(timezone.utc))
+    except LockerFix:
+        point = locker_info(code)
+        if point:
+            return dict(valid=True, **point)
+        return dict(valid=False, code=code, message='柜号不在白名单，请核对字母和数字后重新输入')
+    raise Blocked('仅当自提订单缺少柜号或原柜号不在白名单时才可手动输入')
+
+
+def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=None, worker=False, manual_ids=()):
     if submit:
         # 事务内统一核算各批次占用，按固定次序与手工发货、一期出库串行。
         db.execute('SELECT pg_advisory_xact_lock(9072,603)')
@@ -30,9 +44,16 @@ def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=Non
         try:
             require(not o['ambiguous'], '主键与展示单号冲突，请核对')
             require(o['submission'] in (('queued',) if worker else (None, 'blocked')), '已锁单，请查看原推仓状态')
+            # 执行器只重放已确认入队的柜号，仍以当前白名单重建地址并复核订单指纹。
             payload, demand, original, warnings = build(
-                o, now=now, duplicate=oid in duplicate, replacement=fixes.get(oid)
+                o, now=now, duplicate=oid in duplicate, replacement=fixes.get(oid),
+                allow_manual=worker or oid in manual_ids,
             )
+            if oid in manual_ids:
+                warnings.append('手动指定自提柜，请核对买家留言、柜号和地址后勾选确认')
+            if oid in fixes:
+                row['locker_address'] = locker_info(fixes[oid])['address']
+                row['locker_note'] = o.get('customer_note') or ''
             version = digest(
                 [
                     payload,
@@ -65,7 +86,8 @@ def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=Non
             refs.update(codes(o))
         except LockerFix as error:
             row.update(
-                group='needs_locker_fix', message=str(error), suggestions=error.candidates, original=error.code
+                group='needs_locker_fix', message=str(error), suggestions=error.candidates, original=error.code,
+                note_lockers=note_lockers(o.get('customer_note')), locker_note=o.get('customer_note') or '',
             )
         except Blocked as error:
             row['message'] = str(error)
@@ -85,6 +107,8 @@ def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=Non
                 row.update(
                     group='adopted_remote', message='跨速达已存在该单，将直接同步认领单号而不重复发货', **remote
                 )
+                if row['order_id'] in fixes:
+                    row['message'] += '，本次选柜不会修改已有仓单'
                 data['remote'] = remote
             else:
                 total.update(data['demand'])
@@ -103,8 +127,10 @@ def prepare(db, uid, ids, fixes, provider, secret, *, submit=False, deadline=Non
     return dict(rows=rows, payload_hash=signature), private
 
 
-def enqueue(db, uid, ids, fixes, provider, secret, request):
-    preview, private = prepare(db, uid, ids, fixes, provider, secret, submit=True, deadline=monotonic() + 5)
+def enqueue(db, uid, ids, fixes, provider, secret, request, *, manual_ids=()):
+    preview, private = prepare(
+        db, uid, ids, fixes, provider, secret, manual_ids=manual_ids, submit=True, deadline=monotonic() + 5
+    )
     supplied = request.get('payload_hash')
     require(
         isinstance(supplied, str)
@@ -179,6 +205,7 @@ def enqueue(db, uid, ids, fixes, provider, secret, request):
             warnings=row['warnings'],
             original=item['original'],
             replacement=fixes.get(oid),
+            manual_locker=oid in manual_ids,
         )
     return dict(batch_id=str(batch), total=len(selected))
 

@@ -81,6 +81,56 @@ def test_locker_and_suggestions():
     assert all(points[item['code']][2][:4] == postal[:4] for item in rules.suggestions(postal))
 
 
+def test_note_lockers_match_whole_codes_only():
+    note = 'Paczkomat: jrc01m, JRC01M. Nie POP-WAW640! 12-345, xCIL01M, CWI02M-X, ZZ999X.'
+    matches = rules.note_lockers(note)
+    assert [p['code'] for p in matches] == ['JRC01M', 'POP-WAW640']
+    assert matches[0]['address'] == 'NSZZ Solidarności 8, 63-200 Jarocin'
+    assert rules.note_lockers(None) == []
+    assert not rules.note_lockers('123456789, 63-200, NOWY123, ABC-1234')
+
+
+def test_missing_locker_never_autoselects_note():
+    src = order(customer_note='Proszę o JRC01M', shipping_lines=[dict(method_id='inpost_paczkomaty:4')])
+    src['billing']['postcode'] = '63-200'
+    with pytest.raises(rules.LockerFix) as info:
+        rules.build(src, now=NOW)
+    assert info.value.code == ''
+    assert [c['code'] for c in info.value.candidates] == ['BCHO01M', 'CIL01BAPP', 'CIL01M']
+    with pytest.raises(rules.Blocked, match='推荐范围'):
+        rules.build(src, replacement='JRC01M', now=NOW)
+    payload, _, original, _ = rules.build(src, now=NOW, replacement='JRC01M', allow_manual=True)
+    assert original == ''
+    assert payload['polandParcelLocker'] == 'JRC01M' and payload['channelCode'] == '欧洲备货-55ZTG'
+    assert (payload['zipCode'], payload['city'], payload['detail']) == ('63-200', 'Jarocin', 'NSZZ Solidarności 8')
+    with pytest.raises(rules.Blocked, match='不在白名单'):
+        rules.build(src, now=NOW, replacement='ZZ999X', allow_manual=True)
+
+
+def test_manual_locker_without_nearby_suggestions():
+    src = order(meta_data=[dict(key='_paczkomat_id', value='NEW999ZZ')])
+    src['billing']['postcode'] = ''
+    with pytest.raises(rules.LockerFix) as info:
+        rules.build(src, now=NOW)
+    assert not info.value.candidates
+    payload = rules.build(src, now=NOW, replacement='POP-WAW640', allow_manual=True)[0]
+    assert (payload['zipCode'], payload['city'], payload['province']) == ('00-001', 'Warszawa', 'Mazowieckie')
+
+
+def test_manual_locker_cannot_change_delivery_or_valid_original():
+    home = order(customer_note='JRC01M')
+    assert rules.build(home, now=NOW)[0]['channelCode'] == '欧洲备货-55HU'
+    with pytest.raises(rules.Blocked, match='上门订单'):
+        rules.build(home, now=NOW, replacement='JRC01M', allow_manual=True)
+    src = order(customer_note='JRC01M', meta_data=[dict(key='_paczkomat_id', value='CWI02M')])
+    assert rules.build(src, now=NOW)[0]['polandParcelLocker'] == 'CWI02M'
+    with pytest.raises(rules.Blocked, match='原柜号已有效'):
+        rules.build(src, now=NOW, replacement='JRC01M', allow_manual=True)
+    src['meta_data'].append(dict(key='locker_code', value='BCHO01M'))
+    with pytest.raises(rules.Blocked, match='多个不同柜号'):
+        rules.build(src, now=NOW, replacement='JRC01M', allow_manual=True)
+
+
 def test_fixed_fields_and_home():
     payload, _, _, warnings = rules.build(order(), now=NOW)
     assert not warnings and rules.codes(order()) == ['strefa234', 'strefa872']
