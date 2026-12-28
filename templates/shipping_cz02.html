@@ -1,5 +1,9 @@
 <div id="czBar" class="d-flex flex-wrap align-items-center gap-2 mb-3">
     {% if cz02_enabled == 'push' %}
+    <label class="cz-select-page" title="只选择本页可推仓的订单，翻页保留已选订单">
+        <input type="checkbox" id="czSelectAll" aria-controls="pendingOrdersBody" disabled>
+        全选本页
+    </label>
     <button type="button" class="btn btn-primary" id="czBatch" disabled>🚀 批量推送捷克 02 仓</button>
     {% endif %}
     {% if cz02_stock_enabled %}{% include 'cz02_stock.html' %}{% endif %}
@@ -28,6 +32,10 @@
 </dialog>
 <style>
     #czBar[hidden], #czDialog [hidden] { display:none !important }
+    .cz-select-page { display:inline-flex; align-items:center; gap:7px; padding:0 6px; min-height:38px;
+        color:#e2e8f0; font-size:14px; white-space:nowrap; cursor:pointer; }
+    .cz-select-page:has(:disabled) { opacity:.55; cursor:default; }
+    #czSelectAll { width:18px; height:18px; accent-color:#60a5fa; cursor:inherit; }
     #czDialog { color:#f3f6ff; background:#151d2c; border:1px solid #44536c; border-radius:16px;
         width:min(760px,95vw); max-height:90dvh; margin:auto; inset:0; padding:0; overflow:hidden; color-scheme:dark; }
     #czDialog[open] { display:flex; flex-direction:column; }
@@ -62,7 +70,8 @@
     .cz-copy { font:12px monospace; cursor:pointer; color:#9ecbff; border:0; padding:4px; background:#132946; border-radius:5px; }
     @media(max-width:600px) {
         #czDialog header, #czDialog footer, #czBody { padding:12px; }
-        #czSubmit, #czBatch, #czFilter { width:100% !important; }
+        #czSubmit, #czFilter { width:100% !important; }
+        #czBatch { flex:1 0 auto; min-height:40px; }
         #czDialog h5 { font-size:17px; }
         #czBody .cz-manual input { font-size:16px; }
         #czBody .cz-manual button, #czBody .cz-hints button, #czBody [data-fix] { min-height:40px; }

@@ -1312,6 +1312,7 @@
             const productResult = ShippingProductFilter.summarize(orders, productInput.value);
             const page = ShippingListView.paginate(productResult.orders, requestedPage);
             const visibleOrders = page.orders;
+            if (typeof Cz02 !== 'undefined') Cz02.setPage?.(visibleOrders);
             renderPendingPagination(page);
             document.getElementById('pendingCount').textContent = `待发货: ${productResult.orderCount} 单 / ${productResult.units} 支`;
             document.getElementById('pendingProductStats').textContent = productResult.query

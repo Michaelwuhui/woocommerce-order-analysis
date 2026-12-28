@@ -166,6 +166,104 @@ def test_shipping_page(width, height, db, client, seed, provider, queue, run_wor
 
 
 @pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
+def test_select_all_on_pending_page(width, height, client, seed, provider):
+    """按真实模板和分页筛选，只把当前可选的订单交给预检。"""
+    oid = seed(17100 if width > 400 else 17101)
+    user = client()
+    sample = next(o for o in user.get('/api/shipping/pending').json if o['id'] == oid)
+    orders = [dict(sample, id=f'2-{18000+i}', number=str(18000+i), cz02=sample['cz02'].copy()) for i in range(160)]
+    orders[0]['has_shortage'] = True
+    orders[1]['manual_review'] = True
+    orders[2]['cz02']['status'] = 'submitted'
+    orders[3]['cz02']['ready'] = False
+    orders[4]['cz02']['warehouse_id'] = 12
+    orders[5]['cz02']['web_push_enabled'] = False
+    orders[6].pop('cz02')
+    orders[7]['cz02']['status'] = 'blocked'
+    errors, previews = [], []
+
+    def preview(route):
+        previews.append(route.request.post_data_json['order_ids'])
+        route.fulfill(json=dict(rows=[], payload_hash='测试'))
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True)
+        page = browser.new_page(viewport=dict(width=width, height=height), locale='zh-CN')
+        page.set_default_timeout(6500)
+        page.on('pageerror', lambda error: errors.append(str(error)))
+        offline_routes(page, user, Path(os.environ['CZ02_ASSETS']).resolve(), errors)
+        page.route('**/api/shipping/pending?*', lambda route: route.fulfill(json=orders))
+        page.route('**/api/shipping/cz02/preview', preview)
+        master = page.get_by_role('checkbox', name='全选本页')
+        batch = page.locator('#czBatch')
+        count = page.locator('#czCount')
+        checked = page.locator('#pendingOrdersBody .cz-choice:checked')
+        pages = page.locator('#pendingPageButtons')
+
+        try:
+            page.goto('http://127.0.0.1/shipping')
+            expect(master).to_be_enabled()
+            expect(batch).to_be_disabled()
+            page.locator('.cz-choice').first.check()
+            expect(master).to_have_js_property('indeterminate', True)
+            page.locator('.cz-select-page').click()
+            expect(master).to_be_checked()
+            expect(checked).to_have_count(43)
+            expect(count).to_have_text('已选 43 笔')
+            expect(batch).to_be_enabled()
+            bar = page.locator('#czBar')
+            assert bar.evaluate('(el) => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth')
+            if os.environ.get('CZ02_EVIDENCE'):
+                bar.screenshot(path=str(Path(os.environ['CZ02_EVIDENCE']) / f'{width}-全选本页.png'))
+            pages.get_by_text('2', exact=True).click()
+            expect(master).not_to_be_checked()
+            expect(master).to_have_js_property('indeterminate', False)
+            expect(checked).to_have_count(0)
+            master.check()
+            expect(count).to_have_text('已选 93 笔（本页 50 笔）')
+            master.uncheck()
+            expect(count).to_have_text('已选 43 笔（本页 0 笔）')
+            pages.get_by_text('1', exact=True).click()
+            expect(master).to_be_checked()
+            expect(checked).to_have_count(43)
+            page.locator('.cz-choice').last.uncheck()
+            expect(master).to_have_js_property('indeterminate', True)
+            assert not previews
+            batch.click()
+            expect(page.locator('#czBody section')).to_have_count(4)
+            assert previews == [[o['id'] for o in orders[7:49]]]
+            page.locator('#czClose').click()
+            page.locator('#czFilter').select_option('waiting')
+            expect(master).to_be_disabled()
+            expect(master).not_to_be_checked()
+            expect(batch).to_be_disabled()
+            expect(count).to_have_text('已选 0 笔')
+
+            page.locator('#czFilter').select_option('')
+            for number in ('1', '2', '3'):
+                pages.get_by_text(number, exact=True).click()
+                master.check()
+            pages.get_by_text('4', exact=True).click()
+            master.click()
+            expect(page.locator('#czNotice')).to_contain_text('最多推送 150 笔')
+            expect(checked).to_have_count(0)
+            expect(count).to_have_text('已选 143 笔（本页 0 笔）')
+            for i in range(8):
+                page.locator('.cz-choice').nth(i).click()
+            expect(count).to_have_text('已选 150 笔（本页 7 笔）')
+            expect(checked).to_have_count(7)
+            page.locator('#pendingProductFilter').fill('不存在的测试商品')
+            page.locator('#applyPendingProductBtn').click()
+            expect(page.locator('#pendingOrdersBody')).to_contain_text('没有符合')
+            expect(master).to_be_disabled()
+            expect(batch).to_be_disabled()
+            expect(count).to_have_text('已选 0 笔')
+            assert not provider.reads and not provider.creates and not errors, errors
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize('width,height', [(1440, 900), (390, 844)])
 def test_manual_locker_dialog(width, height, db, client, seed, provider, run_worker):
     index = 15600 if width > 400 else 15610
     oid, other = seed(index), seed(index + 1, locker='NEW999ZZ')
