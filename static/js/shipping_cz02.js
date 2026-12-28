@@ -4,7 +4,9 @@ const Cz02 = (() => {
     const dialog = el('czDialog'), body = el('czBody'), error = el('czError');
     const readStock = el('czStockSync') ? initCz02Stock(() => loadOrders()) : null;
     if (!dialog) return {reset, row: () => '', filter: orders => orders};
-    const selected = new Set();
+    const selectAll = el('czSelectAll');
+    const limitMessage = '每批最多推送 150 笔，请减少勾选或分批处理。';
+    let selected = new Set(), pageIds = new Set();
     let ids = [], replacements = {}, manualLockers = {}, preview = null, generation = 0, submitting = false;
     const drafts = new Map();
     const labels = {
@@ -21,9 +23,46 @@ const Cz02 = (() => {
         if (!status) return 'new';
         return ['queued','submitting','submitted'].includes(status) ? 'waiting' : 'issue';
     }
+    function eligible(o) {
+        const c = o.cz02;
+        return c?.web_push_enabled && c.ready && c.warehouse_id === 11 && !o.has_shortage &&
+            !o.manual_review && (!state(c) || state(c) === 'blocked');
+    }
     function count() {
-        if (el('czBatch')) el('czBatch').disabled = !selected.size;
-        el('czCount').textContent = el('czBatch') ? '已选 ' + selected.size + ' 笔' : '仅查看已接管订单';
+        if (!selectAll) {
+            el('czCount').textContent = '仅查看已接管订单';
+            return;
+        }
+        const onPage = [...pageIds].filter(id => selected.has(id)).length;
+        selectAll.disabled = !pageIds.size;
+        selectAll.checked = onPage > 0 && onPage === pageIds.size;
+        selectAll.indeterminate = onPage > 0 && onPage < pageIds.size;
+        el('czBatch').disabled = !selected.size;
+        el('czCount').textContent = '已选 ' + selected.size + ' 笔' +
+            (selected.size > onPage ? '（本页 ' + onPage + ' 笔）' : '');
+    }
+    function setPage(orders) {
+        pageIds = new Set(orders.filter(eligible).map(o => o.id));
+        if (el('czNotice').textContent === limitMessage) el('czNotice').textContent = '';
+        count();
+    }
+    function choose(orderIds, checked) {
+        const next = new Set(selected);
+        for (const id of orderIds) {
+            if (!pageIds.has(id)) continue;
+            if (checked) next.add(id);
+            else next.delete(id);
+        }
+        // 与预检接口的批次上限一致，超限时保留原选择，不截取部分订单。
+        if (next.size > 150) el('czNotice').textContent = limitMessage;
+        else {
+            selected = next;
+            if (el('czNotice').textContent === limitMessage) el('czNotice').textContent = '';
+        }
+        el('pendingOrdersBody').querySelectorAll('.cz-choice').forEach(box => {
+            box.checked = selected.has(box.closest('[data-oid]').dataset.oid);
+        });
+        count();
     }
     function reset(country) {
         const wasHidden = el('czBar').hidden;
@@ -32,7 +71,7 @@ const Cz02 = (() => {
         if (!dialog) return;
         if (el('czBar').hidden) el('czFilter').value = '';
         selected.clear();
-        count();
+        setPage([]);
     }
     function filter(orders) {
         const value = el('czFilter').value;
@@ -42,10 +81,9 @@ const Cz02 = (() => {
         const c = o.cz02;
         if (!c) return '';
         const id = esc(o.id), current = state(c);
-        const eligible = c.web_push_enabled && c.ready && c.warehouse_id === 11 && !o.has_shortage &&
-            !o.manual_review && (!current || current === 'blocked');
+        const selectable = eligible(o);
         let html = '<div class="cz-actions" data-oid="' + id + '">';
-        if (eligible) html += '<input type="checkbox" class="cz-choice" aria-label="勾选订单 ' +
+        if (selectable) html += '<input type="checkbox" class="cz-choice" aria-label="勾选订单 ' +
             esc(o.number) + '" ' + (selected.has(o.id) ? 'checked' : '') + '>';
         if (current) html += '<span class="badge ' + (category(c) === 'issue' ? 'bg-warning text-dark' : 'bg-primary') +
             '">' + esc(labels[current] || '请核对') + '</span>';
@@ -55,7 +93,7 @@ const Cz02 = (() => {
         if (current === 'backfill_failed' && c.auto_woo_backfill_enabled)
             html += '<button class="btn btn-sm btn-warning" data-cz="retry">重试回填网站</button>';
         html += '<button type="button" class="btn btn-sm btn-outline-info" data-cz="preview" ' +
-            (eligible ? '' : 'disabled') + '>推捷克02仓</button>';
+            (selectable ? '' : 'disabled') + '>推捷克02仓</button>';
         return html + '</div>';
     }
     async function api(path, payload) {
@@ -266,13 +304,12 @@ const Cz02 = (() => {
         }
     };
     if (el('czBatch')) el('czBatch').onclick = () => start([...selected]);
-    el('czFilter').onchange = () => { selected.clear(); count(); renderPendingOrders(pendingOrdersCache); };
+    if (selectAll) selectAll.onchange = () => choose(pageIds, selectAll.checked);
+    el('czFilter').onchange = () => { selected.clear(); renderPendingOrders(pendingOrdersCache); };
     el('pendingOrdersBody').addEventListener('change', e => {
         if (!e.target.matches('.cz-choice')) return;
         const id = e.target.closest('[data-oid]').dataset.oid;
-        if (e.target.checked) selected.add(id);
-        else selected.delete(id);
-        count();
+        choose([id], e.target.checked);
     });
     el('pendingOrdersBody').addEventListener('click', async e => {
         const btn = e.target.closest('[data-cz],.cz-copy');
@@ -293,5 +330,5 @@ const Cz02 = (() => {
         } catch (e) { el('czNotice').textContent = e.message || '操作未完成，请刷新核对'; }
         finally { btn.disabled = false; }
     });
-    return {row, filter, reset};
+    return {row, filter, reset, setPage};
 })();

@@ -398,6 +398,7 @@ def test_monitor_when_push_disabled(seed, queue, provider, client, db):
     try:
         html = client(16).get('/shipping').get_data(as_text=True)
         assert 'id="czBatch"' not in html and 'shipping_cz02.js' in html
+        assert 'id="czSelectAll"' not in html
         data = client(16).get('/api/shipping/pending').get_json()
         assert next(o['cz02']['status'] for o in data if o['id'] == oid) == 'submitted'
     finally:
@@ -1009,6 +1010,7 @@ def test_stock_permissions_and_direct_database_guard(db, client, stock_http):
         assert client(uid).get(BASE + 'stock-status').status_code == 200
     html = client(63).get('/shipping').get_data(as_text=True)
     assert 'id="czStockSync"' in html and 'id="czBatch"' not in html and 'id="czDialog"' not in html
+    assert 'id="czSelectAll"' not in html
     assert b'czStockSync' not in client(64).get('/shipping').data
     for uid in (10, 11, 18):
         assert b'czStockSync' not in client(uid).get('/shipping').data
