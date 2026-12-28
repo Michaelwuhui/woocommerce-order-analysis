@@ -192,6 +192,10 @@ def test_select_all_on_pending_page(width, height, client, seed, provider):
         page.set_default_timeout(6500)
         page.on('pageerror', lambda error: errors.append(str(error)))
         offline_routes(page, user, Path(os.environ['CZ02_ASSETS']).resolve(), errors)
+        # 模拟浏览器仍缓存着没有全选功能的旧地址，页面必须加载新版脚本。
+        page.route('**/static/js/shipping_cz02.js', lambda route: route.fulfill(
+            content_type='application/javascript', body='const Cz02 = {reset() {}, filter: rows => rows, row: () => ""};'
+        ))
         page.route('**/api/shipping/pending?*', lambda route: route.fulfill(json=orders))
         page.route('**/api/shipping/cz02/preview', preview)
         master = page.get_by_role('checkbox', name='全选本页')
@@ -246,10 +250,14 @@ def test_select_all_on_pending_page(width, height, client, seed, provider):
             pages.get_by_text('4', exact=True).click()
             master.click()
             expect(page.locator('#czNotice')).to_contain_text('最多推送 150 笔')
+            expect(master).not_to_be_checked()
+            expect(master).to_have_js_property('indeterminate', False)
             expect(checked).to_have_count(0)
             expect(count).to_have_text('已选 143 笔（本页 0 笔）')
             for i in range(8):
                 page.locator('.cz-choice').nth(i).click()
+            master.click()
+            expect(master).to_have_js_property('indeterminate', True)
             expect(count).to_have_text('已选 150 笔（本页 7 笔）')
             expect(checked).to_have_count(7)
             page.locator('#pendingProductFilter').fill('不存在的测试商品')
