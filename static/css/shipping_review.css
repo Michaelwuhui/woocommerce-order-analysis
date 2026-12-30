@@ -1,0 +1,71 @@
+#shippingReview {
+    --line: #363957;
+    --quiet: #b0b7cf;
+    max-width: 1680px;
+    padding: 24px clamp(14px, 3vw, 44px) 40px;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+#shippingReview h1 { font-size: 1.6rem; font-weight: 650; margin-bottom: 6px; }
+#shippingReview p, #shippingReview small { color: var(--quiet); margin: 0; font-size: .875rem; }
+.sr-bar, .sr-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sr-bar { justify-content: space-between; }
+.sr-cards { margin: 22px 0 16px; display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; }
+.sr-card, #srForm, #srList details { background: var(--bg-card); border: 1px solid var(--line); border-radius: 12px; }
+.sr-card { text-align: left; padding: 16px 20px; color: #e5e7f4; border-top: 3px solid var(--accent); }
+[data-bucket=unpushed_blocked] { --accent: #fbc56b; }
+[data-bucket=pushed_stuck] { --accent: #c9a6ff; }
+[data-bucket=in_transit_overdue] { --accent: #6fd9fa; }
+[data-bucket=conflict_or_return] { --accent: #ff919c; }
+.sr-card strong { display: block; margin-top: 6px; color: var(--accent); font-size: 1.85rem; line-height: 1.2; }
+.sr-card:hover, .sr-card[aria-pressed=true] { border-color: var(--accent); background: #262842; }
+#srForm { display: grid; grid-template-columns: 1.25fr .8fr 1fr 1fr .65fr 1.65fr auto auto; gap: 12px; padding: 16px; align-items: end; }
+#srForm label, #srList .sr-col { min-width: 0; }
+#srForm label, #shippingReview footer { font-size: .85rem; color: var(--quiet); }
+#srForm select, #srForm input, #srSize { display: block; min-width: 0; color-scheme: dark; background-color: #12132a; color: white; border: 1px solid var(--line); border-radius: 7px; margin-top: 5px; }
+#srForm input::placeholder { color: #969db6; }
+#srForm select { --bs-form-select-bg-img: none; padding-right: 6px; appearance: auto; }
+#srSize { display: inline; padding: 5px; }
+.sr-overview { margin: 18px 0 12px; justify-content: flex-start; }
+#srStatus { color: #c0ceff; font-size: .9rem; }
+#srLimit { margin-left: auto !important; }
+#srList details { margin-bottom: 10px; }
+#srList summary { display: grid; align-items: center; grid-template-columns: 1.25fr 1.2fr 1.6fr 1fr .6fr auto; gap: 16px; padding: 16px 18px; }
+#srList summary::-webkit-details-marker { display: none; }
+#srList summary::after { content: '展开 ⌄'; color: #b9c6ff; font-size: .85rem; }
+#srList details[open] summary::after { content: '收起 ⌃'; }
+#srList details[open] { border-color: #646990; }
+#srList .sr-col { display: grid; gap: 4px; font-size: .93rem; }
+#srList .sr-col strong { color: var(--accent, #e4eaff); font-weight: 600; }
+.sr-detail { border-top: 1px solid var(--line); padding: 16px 18px; display: grid; gap: 18px; grid-template-columns: minmax(0,1fr) minmax(0,1.3fr); }
+.sr-detail ul { margin: 0; padding-left: 19px; }
+.sr-detail li { margin-bottom: 10px; }
+.sr-detail a { color: #b8caff; }
+.sr-detail code { color: #8de7e2; white-space: normal; overflow-wrap: anywhere; word-break: break-all; }
+.sr-detail > div { display: grid; grid-template-columns: minmax(0,1fr); min-width: 0; align-content: start; gap: 7px; }
+#shippingReview footer { padding-top: 8px; }
+@media (min-width: 992px) {
+    body:has(#shippingReview) #navbarNav { min-width: 0; }
+    body:has(#shippingReview) #navbarNav > ul:first-child { flex-wrap: wrap; }
+    body:has(#shippingReview) #navbarNav .nav-link { padding: 4px 7px !important; font-size: .82rem; white-space: nowrap; }
+    body:has(#shippingReview) .navbar-nav + .navbar-nav { flex-shrink: 0; }
+}
+@media (max-width: 1199px) {
+    #srForm { grid-template-columns: repeat(4,minmax(0,1fr)); }
+    .sr-key { grid-column: span 2; }
+}
+@media (max-width: 767px) {
+    .sr-cards, #srForm, #srList summary { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+    .sr-cards { margin-top: 16px; }
+    .sr-card, #srForm, #srList summary, .sr-detail { padding: 12px; }
+    .sr-card span, #shippingReview .btn, #srList small { font-size: .8rem; }
+    .sr-card strong { font-size: 1.5rem; }
+    .sr-actions { gap: 7px; }
+    .sr-actions .btn { flex: 1 1 auto; }
+    .sr-key { grid-column: auto; }
+    #srList summary::after { text-align: right; }
+    .sr-detail { grid-template-columns: minmax(0,1fr); }
+    #srLimit { margin-left: 0 !important; }
+    #srForm .sr-key { grid-column: 1/-1; grid-row: 4; }
+    #srForm label:nth-child(5) { grid-column: 1/-1; }
+}

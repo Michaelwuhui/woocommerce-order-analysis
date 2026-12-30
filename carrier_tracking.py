@@ -216,13 +216,14 @@ def inpost_status(tracking_number, timeout=12, session=None):
       {'ok': False, 'error': 'http_404' | 'timeout' | 'conn' | 'parse', 'detail': ...}
     A 404 means InPost has no record (number not theirs, or purged).
     """
-    tn = (tracking_number or '').strip()
-    if not tn:
+    if not tracking_number:
         return {'ok': False, 'error': 'empty'}
-    url = INPOST_TRACKING_URL.format(number=tn)
+    if not isinstance(tracking_number, str) or not re.fullmatch(r'[0-9]{24}', tracking_number):
+        return {'ok': False, 'error': 'invalid_number'}
+    url = INPOST_TRACKING_URL.format(number=tracking_number)
     getter = session or requests
     try:
-        r = getter.get(url, headers=_HEADERS, timeout=timeout)
+        r = getter.get(url, headers=_HEADERS, timeout=timeout, allow_redirects=False)
     except requests.exceptions.Timeout:
         return {'ok': False, 'error': 'timeout'}
     except requests.exceptions.RequestException as e:
@@ -238,7 +239,9 @@ def inpost_status(tracking_number, timeout=12, session=None):
     except ValueError:
         return {'ok': False, 'error': 'parse'}
 
-    raw = (d.get('status') or '').strip()
+    if not isinstance(d, dict) or not isinstance(d.get('status'), str) or not d['status'].strip():
+        return {'ok': False, 'error': 'parse'}
+    raw = d['status'].strip()
     outcome = INPOST_STATUS_MAP.get(raw, 'in_transit')
     details = d.get('tracking_details') or []
     last = details[-1] if details else {}

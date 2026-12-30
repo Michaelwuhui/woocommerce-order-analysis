@@ -176,6 +176,12 @@
                             <i class="bi bi-truck me-1"></i>发货管理
                         </a>
                     </li>
+                    {% if shipping_review_allowed %}
+                    <li class="nav-item">
+                        <a class="nav-link {{ 'active' if request.blueprint == 'shipping_review' else '' }}"
+                           href="{{ url_for('shipping_review.page') }}">发货异常核对</a>
+                    </li>
+                    {% endif %}
                     {% endif %}
                     {% if can_manage_inv %}
                     <li class="nav-item">

@@ -27257,6 +27257,9 @@ except Exception as _e:
 from reconciliation_api import bp as reconciliation_v2_bp
 app.register_blueprint(reconciliation_v2_bp)
 
+from shipping_review import create_blueprint as create_shipping_review
+app.register_blueprint(create_shipping_review(get_db_connection))
+
 from cz02_reconciliation import create_blueprint as create_cz02_reconciliation
 app.register_blueprint(create_cz02_reconciliation(
     get_db_connection, get_cny_rate, normalize_raw_name, _is_pre_czech_switch_order, get_full_product_name,

@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}发货异常核对 - 苍赋管理系统{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/shipping_review.css') }}">
+<section id="shippingReview" class="container-fluid" aria-labelledby="reviewTitle" data-csrf="{{ csrf or '' }}">
+    <header class="sr-bar">
+        <div>
+            <h1 id="reviewTitle">发货异常核对</h1>
+            <p>同一订单只计一次，展开查看全部原因和处理建议。</p>
+        </div>
+        <div class="sr-actions">
+            <a class="btn btn-outline-light" href="/shipping">发货管理</a>
+            {% if cz02_reconciliation_allowed %}
+            <a class="btn btn-outline-light" href="/cz02-reconciliation">捷克 02 对账</a>
+            {% endif %}
+            {% if csrf %}
+            <button class="btn btn-primary" type="button" id="srProbe" disabled>🔄 探测本页 InPost 结局</button>
+            {% endif %}
+            <a class="btn btn-outline-success" id="srExport" aria-disabled="true">📥 导出异常 CSV</a>
+        </div>
+    </header>
+    <div class="sr-cards">
+        {% for key, label in labels.items() %}
+        <button type="button" class="sr-card" data-bucket="{{ key }}" aria-pressed="false">
+            <span>{{ label }}</span><strong>—</strong>
+        </button>
+        {% endfor %}
+    </div>
+    <form id="srForm">
+        <label>站点<select name="site" class="form-select"><option value="">全部站点</option></select></label>
+        <label>国家<select name="country" class="form-select"><option value="">全部国家</option></select></label>
+        <label>负责人<select name="manager" class="form-select"><option value="">全部负责人</option></select></label>
+        <label>仓库<select name="warehouse_id" class="form-select"><option value="">全部仓库</option></select></label>
+        <label>最近天数<input name="days" type="number" min="1" max="90" required value="14" class="form-control"></label>
+        <label class="sr-key">跨日期搜索<input name="q" type="search" maxlength="120" class="form-control" placeholder="订单号、内部 ID 或运单前缀"></label>
+        <button class="btn btn-primary">查询</button>
+        <button type="button" class="btn btn-outline-light" id="srReset">重置</button>
+    </form>
+    <div class="sr-bar sr-overview">
+        <button type="button" id="srAll" class="btn btn-sm btn-outline-light" data-bucket="all">全部异常</button>
+        <span id="srStatus" role="status" aria-live="polite"></span>
+        {% if csrf %}<small id="srLimit">一次最多探测本页 20 笔，多个包裹只显示即时结果。</small>{% endif %}
+    </div>
+    <div id="srList" aria-busy="true"></div>
+    <footer class="sr-bar">
+        <label>每页 <select id="srSize" aria-label="每页订单数">
+            {% for size in [10,20,50,100] %}<option value="{{ size }}">{{ size }}</option>{% endfor %}
+        </select> 笔</label>
+        <div class="sr-actions">
+            <button type="button" class="btn btn-outline-light btn-sm" id="srPrev">上一页</button>
+            <span id="srPage"></span>
+            <button type="button" class="btn btn-outline-light btn-sm" id="srNext">下一页</button>
+        </div>
+    </footer>
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/shipping_review.js') }}" defer></script>
+{% endblock %}
