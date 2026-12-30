@@ -877,3 +877,18 @@ def test_round3_never_share_cents_between_orders(audit):
     assert [row['known_purchase_cny'] for row in data['orders']] == ['1.93', '1.93']
     assert data['summary']['known_purchase_cny'] == data['skus'][0]['purchase_cny'] == '3.86'
     assert data['skus'][1]['purchase_cny'] is None and data['summary']['profit_cny'] is None
+
+
+def test_auto_product_recognition_fallback(audit):
+    db, client = audit
+    db.execute("INSERT OR REPLACE INTO brands(id, name, aliases) VALUES(99, 'FumotTest', '[\"RandMTest\"]')")
+    db.execute(
+        "INSERT INTO product_costs(id, brand_id, puff_count, cost_currency, cost_price, warehouse_id, effective_date) "
+        "VALUES(99, 99, 40000, 'CNY', 46, 11, '2026-12-01')"
+    )
+    seed(db, 'auto-1', total='100', lines=[
+        dict(id=1, name='FumotTest Leopard 40000 Puffs - STRAWBERRY ICE', sku='40K-SI', quantity=1, total='100')
+    ])
+    data = query(client)
+    assert data['summary']['verified'] == 1 and data['summary']['missing_cost'] == 0
+    assert data['orders'][0]['purchase_cny'] == '46.00' and data['orders'][0]['profit_cny'] == '63.12'

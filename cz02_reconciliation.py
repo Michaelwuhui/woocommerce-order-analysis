@@ -16,6 +16,7 @@ from flask_login import current_user
 from legacy_partner_scope import is_frozen_legacy_partner_user
 from order_shipments import extract_tracking_candidates
 from phase1c.migration import DEFAULT, FEES, KEYS, TABLE, WEIGHTS
+from product_recognition import parse_product_name
 from shipment_split import order_products
 
 BJ = timezone(timedelta(hours=8))
@@ -74,7 +75,7 @@ DATA_TABLES = (
     'orders', 'phase1a_partner_orders', 'reconciliation_statement_orders', 'reconciliation_statements',
     'phase1a.receipts', 'phase1b.receipts', 'phase1b.submissions', 'phase1b.allocations',
     'shipping_logs', 'oms_fulfillments', 'oms_shipments', 'oms_shipment_fulfillments', 'oms_domain_events',
-    'inv_market_warehouses', 'exchange_rates', 'product_mappings', 'product_costs',
+    'inv_market_warehouses', 'exchange_rates', 'brands', 'series', 'product_mappings', 'product_costs',
 )
 
 
@@ -672,23 +673,55 @@ def cost_data(conn, schema, normalize, get_full_product_name):
         for item in rows(conn, 'SELECT raw_name,source,brand_id,series_id,puff_count,flavor FROM product_mappings'):
             key = (normalize(item['raw_name']), item['source'])
             mappings[key] = item if key not in mappings else None
+    brands_cache = []
+    if {'id', 'name', 'aliases'} <= schema.get('brands', set()):
+        for row in rows(conn, 'SELECT id,name,aliases FROM brands'):
+            aliases = [str(a) for a in parsed(row.get('aliases'), list) if isinstance(a, str) and a.strip()]
+            brands_cache.append({
+                'id': row['id'], 'name': row['name'], 'aliases': aliases,
+                'patterns': [str(row['name']).upper()] + [a.upper() for a in aliases],
+            })
+    series_cache = (rows(conn, 'SELECT id,brand_id,name FROM series')
+                    if {'id', 'brand_id', 'name'} <= schema.get('series', set()) else [])
+    parsed_cache = {}
     if 'product_costs' in schema:
         for cost in rows(conn, """SELECT id,brand_id,series_id,puff_count,flavor,cost_currency,
                 CAST(cost_price AS TEXT) AS price,effective_date FROM product_costs
                 WHERE warehouse_id=11 ORDER BY effective_date DESC,id DESC"""):
-            key = (cost['brand_id'], cost['series_id'] or 0, cost['puff_count'] or 0, (cost['flavor'] or '').strip())
+            key = (cost['brand_id'], cost['series_id'] or 0, cost['puff_count'] or 0, (cost['flavor'] or '').strip().casefold())
             costs.setdefault(key, []).append(cost)
 
     def lookup(item, source, day):
         full, _, meta_puffs = get_full_product_name(item)
-        # 沿用商品管理的完整规格优先级。首个命中的映射若有歧义，保留待补。
+        # 沿用商品管理的完整规格优先级：优先手工覆盖（含显式歧义阻断），未登记时回退品牌/口数自动识别器。
         names = (normalize(full), normalize(str(item.get('name') or '')))
-        mapping = next((mappings[key] for name in names for scope in (source, '', None)
-                        if (key := (name, scope)) in mappings), None)
+        hit = next(((True, mappings[key]) for name in names for scope in (source, '', None)
+                    if (key := (name, scope)) in mappings), (False, None))
+        if hit[0]:
+            mapping = hit[1]
+        elif brands_cache:
+            mapping = None
+            for candidate in (full, str(item.get('name') or '')):
+                if not candidate:
+                    continue
+                info = parsed_cache.get(candidate)
+                if info is None:
+                    info = parse_product_name(candidate, brands_cache, series_cache)
+                    parsed_cache[candidate] = info
+                if info.get('brand_id'):
+                    mapping = {
+                        'brand_id': info['brand_id'],
+                        'series_id': info.get('series_id'),
+                        'puff_count': info.get('puffs'),
+                        'flavor': info.get('flavor'),
+                    }
+                    break
+        else:
+            mapping = None
         if not mapping or not mapping.get('brand_id'):
             return None, '缺商品映射'
         b, s, p, flavor = (mapping['brand_id'], mapping['series_id'] or 0, mapping['puff_count'] or meta_puffs or 0,
-                          (mapping['flavor'] or '').strip())
+                          (mapping['flavor'] or '').strip().casefold())
         # 只允许明确配置的通用项，不借用其他口味、规格、仓库或未来价格。
         for key in ((b, s, p, flavor), (b, s, p, ''), (b, 0, p, ''), (b, 0, 0, '')):
             for cost in costs.get(key, ()):
