@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}捷克 02 仓 · 履约对账{% endblock %}
+{% block content %}
+<style>
+  body:has(#cz02) { margin:0; background:#0c1422; color:#e2e8f0; }
+  body:has(#cz02) .navbar-nav { flex-wrap:wrap; min-width:0; }
+  body:has(#cz02) .navbar { position:relative; overflow-wrap:anywhere; }
+  body:has(#cz02) .main-content { padding:0; margin:0; min-width:0; }
+  body:has(#cz02) > .modal:not(.show), body:has(#cz02) .dropdown-menu:not(.show) { display:none; }
+  #cz02, #cz02 * { box-sizing:border-box; min-width:0; }
+  #cz02 { max-width:1440px; padding:26px clamp(14px,3vw,42px) 60px; margin:auto;
+          font:14px/1.55 system-ui,sans-serif; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+  #cz02 h1 { font-size:clamp(22px,2vw,30px); margin:.2em 0; letter-spacing:.02em; }
+  #cz02 h2 { font-size:17px; margin:0 0 14px; }
+  #cz02 p, #cz02 small, #cz02 label { color:#b3c3da; margin:5px 0; }
+  #cz02 .bar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
+  #cz02 .panel, #cz02 .metric { background:#141f32; border:1px solid #2a3c55; border-radius:13px; padding:17px; margin-top:16px; }
+  #cz02 .grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); align-items:end; }
+  #cz02 input:not([type=checkbox]), #cz02 select, #cz02 button, #cz02 a {
+    font:inherit; padding:9px 11px; color:#f1f5f9; border:1px solid #465b79; background:#0c1627; border-radius:7px;
+  }
+  #cz02 input:not([type=checkbox]), #cz02 select { display:block; width:100%; margin-top:4px; }
+  #cz02 label { margin:0; }
+  #cz02 a, #cz02 button, #cz02 summary { cursor:pointer; text-decoration:none; }
+  #cz02 button { background:#215cc0; border-color:#4386f1; }
+  #cz02 a:hover, #cz02 button:hover { border-color:#b6d7ff; }
+  #cz02 .metric { margin:0; padding:14px; height:100%; }
+  #cz02 .metric strong { display:block; font-size:clamp(18px,1.6vw,25px); }
+  #cz02 .good { color:#58e0b2; }
+  #cz02 .bad { color:#ffb275; }
+  #cz02 summary { padding:10px 0; }
+  #cz02 .order { border-top:1px solid #31425a; padding:4px 0; }
+  #cz02 .order[open] { padding-bottom:14px; }
+  #cz02 .order summary .line { display:inline-grid; width:calc(100% - 24px); grid-template-columns:1.3fr 1.4fr 1fr 1fr 1fr; gap:8px; vertical-align:middle; }
+  #cz02 .ticket { background:#0d192b; border-radius:8px; margin:10px 0; padding:12px; }
+  #cz02 .stats { display:flex; gap:9px 20px; flex-wrap:wrap; margin:10px 0; }
+  #cz02 .stats span { color:#bbcae0; }
+  #cz02 .stats b { display:block; color:#fff; }
+  #cz02 .scroll { overflow:auto; }
+  #cz02 table { width:100%; border-collapse:collapse; text-align:right; }
+  #cz02 td, #cz02 th { padding:10px; border-bottom:1px solid #30425b; white-space:nowrap; }
+  #cz02 th { color:#b9cbe5; }
+  #cz02 td:first-child, #cz02 th:first-child { text-align:left; white-space:normal; min-width:96px; }
+  #cz02 [hidden] { display:none; }
+  @media(max-width:700px) {
+    body:has(#cz02) .navbar-collapse:not(.show) { display:none; }
+    #cz02 .order summary .line { grid-template-columns:1fr 1fr; }
+    #cz02 .grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    #cz02 .panel { padding:12px; }
+  }
+</style>
+<section id="cz02" data-csrf="{{ csrf or '' }}">
+  <header class="bar">
+    <div><small>内部财务　/　CZ02 · 跨速达 907-2</small><h1>捷克 02 仓履约对账</h1></div>
+    <div class="bar" id="files" hidden><a id="csv">导出 CSV</a><a id="xlsx">导出 Excel</a></div>
+  </header>
+  <form id="filters" class="panel grid">
+    <label>出库月份<input name="month" type="month" required value="{{ query.month }}"></label>
+    <label>目的国<input name="destination_country" value="{{ query.destination_country }}" required maxlength="2" pattern="[A-Z]{2}"></label>
+    <label>站点<select name="site"><option value="">全部可见站点</option>
+      {% for s in sites %}<option value="{{ s.id }}" {{ 'selected' if query.site == s.id|string }}>{{ s.url }}</option>{% endfor %}
+    </select></label>
+    <label>负责人<select name="manager"><option value="">全部负责人</option>
+      {% for name in managers %}<option {{ 'selected' if query.manager == name }}>{{ name }}</option>{% endfor %}
+    </select></label>
+    <label>结算状态<select name="status">
+      {% for key, label in status_labels.items() %}<option value="{{ key }}" {{ 'selected' if query.status == key }}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <label>上架费<select name="include_shelving_fee">
+      {% for k,v in [('rule','按费率版本'),('false','不含上架费'),('true','含上架费')] %}<option value="{{ k }}" {{ 'selected' if query.include_shelving_fee == k }}>{{ v }}</option>{% endfor %}
+    </select></label>
+    <button type="submit">查询</button>
+  </form>
+  <p id="state" role="status" aria-live="polite"></p>
+  <section id="result" hidden>
+    <div class="grid" id="cards"></div>
+    <div class="panel"><h2>已知分项小计</h2><div id="known" class="stats"></div>
+      <p>按北京时间的出库月结算。原票退回不计收入与消耗采购，货损单列。补发按票计去程和适用退件费，不重计原单收入和采购。</p>
+      <p>各分项分别累计已知金额。履约小计与 SKU 汇总只计费用齐全的票，任一票待补时整单履约和毛利留空。</p>
+      <p>COD 按票比较最低收费，费用四舍五入至欧分，逐单各项换算至 0.01 后汇总。毛利、净利率仅含已核实订单，净利率以其有效收入为分母。横线表示无可核实值。</p>
+    </div>
+    <div class="panel">
+      <h2>SKU 汇总</h2>
+      <div class="scroll"><table><thead><tr><th>SKU</th><th>订单</th><th>支数</th><th>待补</th><th>收入 CNY</th><th>采购 CNY</th><th>货损 CNY</th><th>履约 EUR</th><th>履约 CNY</th><th>核实毛利 CNY</th></tr></thead><tbody id="skus"></tbody></table></div>
+      <p>收入按商品行金额分摊，缺行金额时按支数。履约按各票支数分摊，毛利仅计完整订单。采购包含头程，已知采购逐单合计后舍入，尾差在本单已知商品间分摊。</p>
+    </div>
+    <div class="panel"><h2>逐单费用明细</h2><div id="orders"></div></div>
+  </section>
+  <details class="panel" id="rules"><summary>费率版本 · EUR（按实际出库日匹配）</summary>
+    <div id="versions"></div>
+    {% if csrf %}
+    <p>只可追加更晚的生效日，或修改最新的非内置版本。历史版本保留。</p>
+    <form id="ruleForm">
+      <div class="grid">
+        <label>目的国<input name="destination_country" required maxlength="2" pattern="[A-Z]{2}"></label>
+        <label>生效日期<input name="effective_date" type="date" required></label>
+        {% for key, label in params.items() %}
+        <label>{{ label }}<input name="{{ key }}" type="number" required
+          min="{{ '1' if key=='included_units' else '0.001' if key.endswith('_kg') else '0' }}"
+          max="{{ '100' if key=='cod_percent' else '100000' if key=='included_units' else '999999.999' if key.endswith('_kg') else '999999.99' }}"
+          step="{{ '1' if key=='included_units' else '0.001' if key.endswith('_kg') else '0.01' }}"></label>
+        {% endfor %}
+        <label><input type="checkbox" name="include_shelving_fee"> 默认含上架费</label>
+        <button type="submit">新增版本</button>
+      </div>
+      <p id="saveState" role="status"></p>
+    </form>
+    {% endif %}
+  </details>
+  <script type="application/json" id="labels">{{ {'fees': components, 'totals': totals, 'params': params}|tojson }}</script>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/cz02_reconciliation.js') }}"></script>{% endblock %}

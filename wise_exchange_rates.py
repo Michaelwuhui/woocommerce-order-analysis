@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import re
 import sys
@@ -22,11 +23,12 @@ import requests
 
 # 默认配置常量
 DEFAULT_TARGET_DAY = 20
-DEFAULT_CURRENCIES = ["PLN", "AUD", "CZK", "HUF"]
+DEFAULT_CURRENCIES = ["PLN", "AUD", "CZK", "HUF", "EUR"]
 
 SETTING_ENABLED = "wise_auto_rate_enabled"
 SETTING_DAY = "wise_auto_rate_day"
 SETTING_CURRENCIES = "wise_auto_rate_currencies"
+SETTING_EXPLICIT = "wise_auto_rate_currencies_explicit"
 SETTING_LAST_STATUS = "wise_auto_rate_last_status"
 
 BEIJING_TZ = datetime.timezone(datetime.timedelta(hours=8))
@@ -163,6 +165,32 @@ def _validate_provider_date(target_date: datetime.date, provider_ts_ms: Any) -> 
     return dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def _rate_fields(value: Any) -> dict[str, Any]:
+    """两条采集路径共用十进制定点舍入。旧接口仍返回数字，入库使用定点字符串。"""
+    try:
+        raw = Decimal(str(value))
+        if not raw.is_finite() or raw <= 0:
+            raise InvalidOperation
+        rounded = raw.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)
+        if not rounded:
+            raise InvalidOperation
+    except (InvalidOperation, ValueError) as exc:
+        raise WiseRateFetchError(f"Wise 返回的汇率数值无效: {value}") from exc
+    return {"rate_to_cny": float(rounded), "raw_rate": float(raw), "rate_to_cny_text": format(rounded, "f")}
+
+
+def _validate_pair(record: dict[str, Any], currency: str) -> None:
+    """历史页和备用接口共用币对校验，兼容省略币种的旧响应。"""
+    for key, expected, name in (("source", currency, "源"), ("target", "CNY", "目标")):
+        for field in (key, key + "Currency"):
+            value = record.get(field)
+            if isinstance(value, dict):
+                value = value.get("code")
+            code = str(value or "").strip().upper()
+            if code and code != expected:
+                raise WiseRateFetchError(f"{name}币种不匹配：期望 {expected}，实际 {code}")
+
+
 def _extract_from_next_data_html(
     html_text: str,
     currency: str,
@@ -175,7 +203,7 @@ def _extract_from_next_data_html(
         raise WiseRateFetchError("Wise 页面未包含 __NEXT_DATA__ 数据块")
 
     try:
-        payload = json.loads(match.group(1))
+        payload = json.loads(match.group(1), parse_float=Decimal)
     except json.JSONDecodeError as exc:
         raise WiseRateFetchError("解析 Wise 页面 JSON 数据失败") from exc
 
@@ -184,27 +212,13 @@ def _extract_from_next_data_html(
     if not isinstance(hr, dict):
         raise WiseRateFetchError("Wise 页面缺少 historicalRate 字段")
 
-    src_code = str((hr.get("sourceCurrency") or {}).get("code") or "").upper()
-    tgt_code = str((hr.get("targetCurrency") or {}).get("code") or "").upper()
-    if src_code and src_code != currency:
-        raise WiseRateFetchError(f"源币种不匹配：期望 {currency}，实际 {src_code}")
-    if tgt_code and tgt_code != "CNY":
-        raise WiseRateFetchError(f"目标币种不匹配：期望 CNY，实际 {tgt_code}")
-
-    raw_val = hr.get("value")
-    try:
-        rate_val = float(raw_val)
-    except (TypeError, ValueError) as exc:
-        raise WiseRateFetchError(f"Wise 返回的汇率数值无效: {raw_val}") from exc
-    if rate_val <= 0:
-        raise WiseRateFetchError(f"Wise 返回的汇率必须大于 0，实际为 {rate_val}")
-
+    _validate_pair(hr, currency)
+    rate = _rate_fields(hr.get("value"))
     ts_str = _validate_provider_date(target_date, hr.get("providerTimestamp"))
     return {
         "currency": currency,
         "target_date": target_date.isoformat(),
-        "rate_to_cny": round(rate_val, 5),
-        "raw_rate": rate_val,
+        **rate,
         "provider_timestamp_utc": ts_str,
         "source": "wise_history_page",
         "source_url": source_url,
@@ -265,7 +279,8 @@ def _fetch_from_wise_rates_api(
         raise WiseRateFetchError(f"Wise 汇率接口返回 HTTP {resp.status_code}")
 
     try:
-        rows = resp.json()
+        text = getattr(resp, "text", None)
+        rows = json.loads(text, parse_float=Decimal) if isinstance(text, str) and text else resp.json()
     except ValueError as exc:
         raise WiseRateFetchError("Wise 汇率接口返回非 JSON 内容") from exc
 
@@ -277,31 +292,28 @@ def _fetch_from_wise_rates_api(
         if not isinstance(item, dict) or item.get("value") is None or item.get("time") is None:
             continue
         try:
+            _validate_pair(item, currency)
             dt_utc = datetime.datetime.fromtimestamp(
                 float(item["time"]) / 1000.0, tz=datetime.timezone.utc
             )
-            val = float(item["value"])
-        except (TypeError, ValueError, OverflowError, OSError):
-            continue
-        if val <= 0:
+            rate = _rate_fields(item["value"])
+        except (TypeError, ValueError, OverflowError, OSError, WiseRateFetchError):
             continue
         delta_days = (target_date - dt_utc.date()).days
         if 0 <= delta_days <= 4:
             if best_item is None or delta_days < best_item[0]:
-                best_item = (delta_days, item, dt_utc)
+                best_item = (delta_days, rate, dt_utc)
 
     if best_item is None:
         raise WiseRateFetchError(
-            f"Wise 备用接口近 30 天日线中未包含 {target_date.isoformat()} 的汇率记录"
+            f"Wise 备用接口近 30 天日线中未包含 {target_date.isoformat()} 的有效 {currency}/CNY 汇率记录"
         )
 
-    _, chosen, dt_utc = best_item
-    raw_val = float(chosen["value"])
+    _, rate, dt_utc = best_item
     return {
         "currency": currency,
         "target_date": target_date.isoformat(),
-        "rate_to_cny": round(raw_val, 5),
-        "raw_rate": raw_val,
+        **rate,
         "provider_timestamp_utc": dt_utc.strftime("%Y-%m-%d %H:%M:%S UTC"),
         "source": "wise_rates_api",
         "source_url": f"https://wise.com/zh-cn/currency-converter/{currency.lower()}-to-cny-rate/history/{target_date.strftime('%d-%m-%Y')}",
@@ -359,6 +371,9 @@ def get_wise_auto_rate_config(conn, now_utc: datetime.datetime | None = None) ->
 
     cur_raw = _get_setting(conn, SETTING_CURRENCIES, ",".join(DEFAULT_CURRENCIES))
     currencies = normalize_currencies(cur_raw) or list(DEFAULT_CURRENCIES)
+    # 仅升级从未显式重存的旧默认值。管理员重新保存四币种即表示排除 EUR。
+    if currencies == DEFAULT_CURRENCIES[:-1] and _get_setting(conn, SETTING_EXPLICIT) != "1":
+        currencies = list(DEFAULT_CURRENCIES)
 
     last_status_raw = _get_setting(conn, SETTING_LAST_STATUS, "")
     last_status = None
@@ -395,8 +410,9 @@ def save_wise_auto_rate_config(
     if currencies is not None:
         norm = normalize_currencies(currencies)
         if not norm:
-            raise ValueError("请至少保留一个有效的三字母外币代码（如 PLN、AUD、CZK、HUF）")
+            raise ValueError("请至少保留一个有效的三字母外币代码（如 PLN、AUD、CZK、HUF、EUR）")
         _set_setting(conn, SETTING_CURRENCIES, ",".join(norm))
+        _set_setting(conn, SETTING_EXPLICIT, "1")
     conn.commit()
     return get_wise_auto_rate_config(conn)
 
@@ -466,7 +482,7 @@ def sync_wise_rates_for_month(
                 conn.execute(
                     """INSERT OR REPLACE INTO exchange_rates (year_month, currency, rate_to_cny, updated_at)
                        VALUES (?, ?, ?, ?)""",
-                    (ym, cur, fetched["rate_to_cny"], updated_at_str),
+                    (ym, cur, fetched.get("rate_to_cny_text", str(fetched["rate_to_cny"])), updated_at_str),
                 )
             updated_count += 1
             results.append(

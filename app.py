@@ -1196,7 +1196,7 @@ def build_source_filter_clause(allowed_sources, table_alias=''):
     return f'AND {prefix}source IN ({placeholders})', allowed_sources
 
 
-def get_cny_rate(currency, year_month):
+def get_cny_rate(currency, year_month, *, db_conn=None):
     """
     Get CNY exchange rate for a currency in a specific month.
     Falls back to the most recent rate if not found for the specific month.
@@ -1214,7 +1214,8 @@ def get_cny_rate(currency, year_month):
     if cache_key in cache:
         return cache[cache_key]
 
-    conn = get_db_connection()
+    # 月度对账可复用调用方的只读连接，避免并发查询时嵌套借用连接池。
+    conn = db_conn if db_conn is not None else get_db_connection()
 
     # Try exact month first
     rate = conn.execute('''
@@ -1223,7 +1224,8 @@ def get_cny_rate(currency, year_month):
     ''', (currency, year_month)).fetchone()
 
     if rate:
-        conn.close()
+        if db_conn is None:
+            conn.close()
         result = (rate['rate_to_cny'], rate['year_month'])
         cache[cache_key] = result
         return result
@@ -1237,7 +1239,8 @@ def get_cny_rate(currency, year_month):
     ''', (currency, year_month)).fetchone()
 
     if rate:
-        conn.close()
+        if db_conn is None:
+            conn.close()
         result = (rate['rate_to_cny'], rate['year_month'])
         cache[cache_key] = result
         return result
@@ -1250,7 +1253,8 @@ def get_cny_rate(currency, year_month):
         LIMIT 1
     ''', (currency,)).fetchone()
 
-    conn.close()
+    if db_conn is None:
+        conn.close()
 
     result = (rate['rate_to_cny'], rate['year_month']) if rate else (None, None)
     cache[cache_key] = result
@@ -7697,8 +7701,9 @@ def settings():
     currency_list = [c['currency'] for c in currencies if c['currency']]
 
     # 读取 Wise 每月20日汇率自动同步配置与最近执行状态
-    from wise_exchange_rates import get_wise_auto_rate_config
+    from wise_exchange_rates import DEFAULT_CURRENCIES, get_wise_auto_rate_config
     wise_rate_config = get_wise_auto_rate_config(conn)
+    currency_list = list(dict.fromkeys(DEFAULT_CURRENCIES + wise_rate_config['currencies'] + currency_list))
 
     # Get product masters (for the multistore dropdown + management section)
     pm_rows = conn.execute('''
@@ -27251,6 +27256,11 @@ except Exception as _e:
 
 from reconciliation_api import bp as reconciliation_v2_bp
 app.register_blueprint(reconciliation_v2_bp)
+
+from cz02_reconciliation import create_blueprint as create_cz02_reconciliation
+app.register_blueprint(create_cz02_reconciliation(
+    get_db_connection, get_cny_rate, normalize_raw_name, _is_pre_czech_switch_order, get_full_product_name,
+))
 
 try:
     from fulfillment_api import fulfillment_bp

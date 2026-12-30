@@ -103,6 +103,8 @@ def test_reject_future_month_and_mismatched_provider_timestamp():
 
 def test_sync_from_history_page_and_skip_existing_unless_overwrite():
     conn = _make_memory_db()
+    # 固定此用例的四币种范围，保留原有精确请求数和入库断言。
+    wer.save_wise_auto_rate_config(conn, currencies=["PLN", "AUD", "CZK", "HUF"])
     # 预先写入一条手工调整过的 PLN 汇率
     conn.execute(
         "INSERT INTO exchange_rates (year_month, currency, rate_to_cny, updated_at) VALUES (?, ?, ?, ?)",
@@ -179,3 +181,62 @@ def test_fallback_to_wise_rates_api_when_page_fails():
     got = wer.fetch_wise_historical_rate("PLN", datetime.date(2026, 11, 20), session=session)
     assert got["source"] == "wise_rates_api"
     assert got["rate_to_cny"] == 1.65398
+
+
+def test_euro_upgrade_and_explicit_exclusion():
+    db = _make_memory_db()
+    defaults = ["PLN", "AUD", "CZK", "HUF", "EUR"]
+    assert wer.DEFAULT_CURRENCIES == defaults
+    assert wer.get_wise_auto_rate_config(db)["currencies"] == defaults
+    db.execute("INSERT INTO settings VALUES (?,?)", (wer.SETTING_CURRENCIES, "PLN, AUD, CZK, HUF"))
+    assert wer.get_wise_auto_rate_config(db)["currencies"] == defaults
+    assert db.execute("SELECT count(*) FROM settings").fetchone()[0] == 1
+    now = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    stamp = int(datetime.datetime(2026, 11, 20, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    session = _FakeSession(lambda url, params: _FakeResponse(
+        200, _make_next_html(url.split("/")[-3][:3].upper(), 8, stamp)))
+    result = wer.run_auto_sync_if_due(db, session=session, now_utc=now)
+    assert result["success"] and result["updated_count"] == len(session.calls) == 5
+    assert [r["currency"] for r in result["results"]] == defaults
+    assert db.execute("SELECT rate_to_cny FROM exchange_rates WHERE currency='EUR'").fetchone()[0] == 8
+    assert wer.save_wise_auto_rate_config(db, currencies=defaults[:-1])["currencies"] == defaults[:-1]
+    assert wer.get_wise_auto_rate_config(db)["currencies"] == defaults[:-1]
+    db.execute("DELETE FROM settings WHERE key=?", (wer.SETTING_EXPLICIT,))
+    db.execute("UPDATE settings SET value='CZK,PLN' WHERE key=?", (wer.SETTING_CURRENCIES,))
+    assert wer.get_wise_auto_rate_config(db)["currencies"] == ["CZK", "PLN"]
+    result = wer.sync_wise_rates_for_month(db, currencies=["EUR"], overwrite=True,
+                                          session=session, now_utc=now)
+    assert result["success"] and result["results"][0]["currency"] == "EUR"
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("7.70411499999999999", "7.70411"), ("7.704115", "7.70412"), ("7.704125", "7.70413"),
+])
+@pytest.mark.parametrize("fallback", [False, True])
+def test_decimal_source_precision_and_rounding(raw, expected, fallback):
+    """保留原始十进制，覆盖舍入中点及略低于中点的报价。"""
+    stamp = int(datetime.datetime(2026, 11, 20, tzinfo=datetime.timezone.utc).timestamp()) * 1000
+
+    def response(url, params):
+        if not fallback:
+            return _FakeResponse(200, _make_next_html("EUR", 1, stamp).replace('"value": 1', '"value": ' + raw))
+        if "/rates/history+live" not in url:
+            return _FakeResponse(503)
+        return _FakeResponse(200, '[{"time":%d,"value":%s}]' % (stamp, raw))
+
+    got = wer.fetch_wise_historical_rate("EUR", datetime.date(2026, 11, 20), session=_FakeSession(response))
+    assert got["rate_to_cny_text"] == str(got["rate_to_cny"]) == expected
+    assert got["source"] == ("wise_rates_api" if fallback else "wise_history_page")
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-1", "0", "0.0000049"])
+def test_invalid_decimal_rate_never_saved(value):
+    db = _make_memory_db()
+    now = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    stamp = int(datetime.datetime(2026, 11, 20, tzinfo=datetime.timezone.utc).timestamp()) * 1000
+    session = _FakeSession(lambda url, params: _FakeResponse(
+        200, _make_next_html("EUR", value, stamp) if not params else "",
+        json_data=[{"value": value, "time": stamp}]))
+    result = wer.sync_wise_rates_for_month(db, currencies=["EUR"], session=session, now_utc=now)
+    assert result["failed_count"] == 1 and not result["success"]
+    assert db.execute("SELECT COUNT(*) FROM exchange_rates").fetchone()[0] == 0

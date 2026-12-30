@@ -209,6 +209,15 @@
                         </a>
                     </li>
                     {% endif %}
+                    {% if cz02_reconciliation_allowed %}
+                    <li class="nav-item">
+                        <a class="nav-link {{ 'active' if request.blueprint == 'cz02_reconciliation' else '' }}"
+                           href="{{ url_for('cz02_reconciliation.page') }}">捷克02对账</a>
+                    </li>
+                    {% endif %}
+                    {% if request.endpoint == 'settings' and current_user.is_admin() and not site_sync_only %}
+                    <script defer src="{{ url_for('static', filename='js/cz02_reconciliation.js') }}"></script>
+                    {% endif %}
                     {% if inv_can_view %}
                     <li class="nav-item dropdown">
                         <a class="nav-link dropdown-toggle {{ 'active' if request.endpoint and request.endpoint.startswith('inv_') else '' }}"
