@@ -31,13 +31,14 @@ UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files"
 MANAGED_BY = "woo-analysis-daily-v1"
 FIELDS = "id,name,size,md5Checksum,sha256Checksum,parents,trashed,appProperties,webViewLink,createdTime"
 TRANSIENT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "backendError"}
-CHUNK_SIZE = 16 * 1024 * 1024
+CHUNK_SIZE = 64 * 1024 * 1024
 
 
 class BackupError(RuntimeError):
-    def __init__(self, message, *, retryable=False):
+    def __init__(self, message, *, retryable=False, status_code=None):
         super().__init__(message)
         self.retryable = retryable
+        self.status_code = status_code
 
 
 def log(message):
@@ -107,7 +108,7 @@ class DriveClient:
                     reasons = set()
                 transient = response.status_code in {408, 429, 500, 502, 503, 504} or (response.status_code == 403 and bool(reasons & TRANSIENT_REASONS))
                 label = ",".join(sorted(reasons & TRANSIENT_REASONS))
-                error = BackupError(f"Google Drive HTTP {response.status_code} {label}".strip(), retryable=transient)
+                error = BackupError(f"Google Drive HTTP {response.status_code} {label}".strip(), retryable=transient, status_code=response.status_code)
             except requests.RequestException:
                 error = BackupError("Google Drive 网络连接失败", retryable=True)
             if not error.retryable or attempt + 1 >= tries:
@@ -142,7 +143,22 @@ class DriveClient:
         size = receipt["size"]
         failures = 0
         restarts = 0
+        max_restarts = max(6, self.attempts)
         offset = 0
+
+        def reset_session(reason_msg):
+            nonlocal restarts
+            receipt.pop("upload_url", None)
+            save(receipt)
+            restarts += 1
+            if restarts > max_restarts:
+                raise BackupError("Google Drive 续传会话反复失效")
+            log(f"{reason_msg}；重建续传会话 ({restarts}/{max_restarts})")
+            completed = self.metadata(receipt["file_id"], missing_ok=True)
+            if completed and completed.get("md5Checksum"):
+                return self.verify(receipt, folder_id)
+            return None
+
         while True:
             if not receipt.get("upload_url"):
                 metadata = {"id": receipt["file_id"], "name": Path(path).name, "parents": [folder_id], "appProperties": {"managed_by": MANAGED_BY, "backup_day": receipt["day"], "sha256": receipt["sha256"]}}
@@ -152,18 +168,28 @@ class DriveClient:
                     raise BackupError("Google Drive 未返回续传地址")
                 save(receipt)
             # Always recover the server's offset, including after a process crash.
-            status = self.request("PUT", receipt["upload_url"], headers={"Content-Length": "0", "Content-Range": f"bytes */{size}"}, data=b"", acceptable=(200, 201, 308, 404, 410))
+            try:
+                status = self.request("PUT", receipt["upload_url"], headers={"Content-Length": "0", "Content-Range": f"bytes */{size}"}, data=b"", acceptable=(200, 201, 308, 404, 410), attempts=1)
+            except BackupError as exc:
+                if not exc.retryable:
+                    raise
+                if exc.status_code == 403:
+                    self._pause(restarts)
+                    verified = reset_session(str(exc))
+                    if verified is not None:
+                        return verified
+                    continue
+                if failures >= 7:
+                    raise
+                self._pause(failures)
+                failures += 1
+                continue
             if status.status_code in {200, 201}:
                 return self.verify(receipt, folder_id)
             if status.status_code in {404, 410}:
-                receipt.pop("upload_url", None)
-                save(receipt)
-                restarts += 1
-                if restarts > 2:
-                    raise BackupError("Google Drive 续传会话反复失效")
-                completed = self.metadata(receipt["file_id"], missing_ok=True)
-                if completed and completed.get("md5Checksum"):
-                    return self.verify(receipt, folder_id)
+                verified = reset_session(f"Google Drive 续传会话已失效 (HTTP {status.status_code})")
+                if verified is not None:
+                    return verified
                 continue
             matched = re.fullmatch(r"bytes=0-(\d+)", status.headers.get("Range", ""))
             offset = int(matched.group(1)) + 1 if matched else 0
@@ -178,6 +204,13 @@ class DriveClient:
                     except BackupError as exc:
                         if not exc.retryable or failures >= 7:
                             raise
+                        if exc.status_code == 403:
+                            self._pause(restarts)
+                            failures += 1
+                            verified = reset_session(str(exc))
+                            if verified is not None:
+                                return verified
+                            break
                         self._pause(failures)
                         failures += 1
                         break  # query the committed server range, never guess

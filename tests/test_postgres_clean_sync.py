@@ -148,6 +148,14 @@ def isolated(monkeypatch):
         order_ids = tuple(make_oid(SITE_ID, value) for value in (
             WOO_MISSING, WOO_PRESENT, WOO_REFERENCED
         ))
+        connection.execute(
+            "DELETE FROM order_notification_jobs WHERE order_id IN (?,?,?)",
+            order_ids,
+        )
+        connection.execute(
+            "DELETE FROM oms_integration_jobs WHERE aggregate_type='order_notification' "
+            "AND idempotency_key LIKE 'pytest:clean-notif:%'",
+        )
         for table in ("oms_integration_jobs", "oms_domain_events"):
             connection.execute(
                 f"DELETE FROM {table} WHERE aggregate_type='order' AND aggregate_id IN (?,?,?)",
@@ -435,5 +443,116 @@ def test_archive_and_order_removal_roll_back_together(isolated, monkeypatch):
             "SELECT count(*) FROM sync_events WHERE run_id=? AND event_type='clean_order_derived_archived'",
             (status["run_id"],),
         ).fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def _insert_notification_job(connection, woo_id=WOO_MISSING, status="SENT", queue_status="succeeded", suffix="ok"):
+    order_id = make_oid(SITE_ID, woo_id)
+    job_id = f"pytest-notif-{woo_id}-{suffix}"
+    qid = connection.execute(
+        """INSERT INTO oms_integration_jobs
+           (job_type,aggregate_type,aggregate_id,idempotency_key,status)
+           VALUES ('ORDER_NOTIFICATION','order_notification',?,?,?)
+           RETURNING id""",
+        (job_id, f"pytest:clean-notif:{job_id}", queue_status),
+    ).fetchone()[0]
+    connection.execute(
+        """INSERT INTO order_notification_jobs
+           (id,queue_job_id,event_id,event_type,store_id,order_id,order_version,
+            idempotency_key,status,snapshot_json,snapshot_hash,template_version,scheduled_at)
+           VALUES (?,?,?,'ORDER_READY',?,?,'v1',?,?,'{}','hash','v1','2026-12-22T00:00:00+00:00')""",
+        (job_id, qid, f"evt:{job_id}", SITE_URL, order_id, f"idem:{job_id}", status),
+    )
+    connection.commit()
+    return job_id, qid
+
+
+def test_terminal_notification_status_constant_matches_service():
+    import order_notification_service
+
+    assert set(clean_sync.TERMINAL_NOTIFICATION_STATUSES) == order_notification_service.TERMINAL_STATUSES
+
+
+def test_terminal_notification_job_allows_archive_and_is_preserved(isolated):
+    connection = sync_service.get_connection()
+    try:
+        _empty_plan(connection)
+        job_id, qid = _insert_notification_job(connection, status="SENT", queue_status="succeeded")
+    finally:
+        connection.close()
+    status, _ = sync_service.start_sync(
+        mode="clean", created_by="pytest:notif-terminal", site_ids=[SITE_ID], publish=False,
+    )
+    result = clean_sync.run_clean_site({"run_id": status["run_id"], "site_id": SITE_ID})
+    assert result == {"removed": 1, "retained": 1}
+    connection = sync_service.get_connection()
+    try:
+        missing = make_oid(SITE_ID, WOO_MISSING)
+        assert connection.execute("SELECT count(*) FROM orders WHERE id=?", (missing,)).fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM orders_archive WHERE id=?", (missing,)).fetchone()[0] == 1
+        assert connection.execute("SELECT status FROM order_notification_jobs WHERE id=?", (job_id,)).fetchone()[0] == "SENT"
+        assert connection.execute("SELECT status FROM oms_integration_jobs WHERE id=?", (qid,)).fetchone()[0] == "succeeded"
+        assert connection.execute(
+            "SELECT count(*) FROM sync_events WHERE run_id=? AND event_type='clean_order_notification_preserved'",
+            (status["run_id"],),
+        ).fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("notif_status,queue_status", [
+    ("PENDING", "succeeded"),
+    ("SENDING", "running"),
+    ("RETRY_WAIT", "retry"),
+    ("SENT", "pending"),
+    ("SENT", "retry"),
+    ("SENT", "running"),
+])
+def test_active_notification_or_queue_job_still_blocks_cleanup(isolated, notif_status, queue_status):
+    connection = sync_service.get_connection()
+    try:
+        _empty_plan(connection)
+        _insert_notification_job(
+            connection, status=notif_status, queue_status=queue_status,
+            suffix=f"{notif_status}-{queue_status}".lower(),
+        )
+    finally:
+        connection.close()
+    status, _ = sync_service.start_sync(
+        mode="clean", created_by="pytest:notif-active", site_ids=[SITE_ID], publish=False,
+    )
+    result = clean_sync.run_clean_site({"run_id": status["run_id"], "site_id": SITE_ID})
+    assert result == {"removed": 0, "retained": 2}
+    connection = sync_service.get_connection()
+    try:
+        missing = make_oid(SITE_ID, WOO_MISSING)
+        assert connection.execute("SELECT count(*) FROM orders WHERE id=?", (missing,)).fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM orders_archive WHERE id=?", (missing,)).fetchone()[0] == 0
+    finally:
+        connection.close()
+
+
+def test_remote_trashed_order_is_retained_with_warning(isolated, monkeypatch):
+    class TrashAPI(FakeAPI):
+        def get(self, path, params=None):
+            if path == f"orders/{WOO_MISSING}":
+                return Response(200, {"id": WOO_MISSING, "status": "trash"})
+            return super().get(path, params)
+
+    monkeypatch.setattr(clean_sync, "API", TrashAPI)
+    status, _ = sync_service.start_sync(
+        mode="clean", created_by="pytest:remote-trash", site_ids=[SITE_ID], publish=False,
+    )
+    result = clean_sync.run_clean_site({"run_id": status["run_id"], "site_id": SITE_ID})
+    assert result == {"removed": 0, "retained": 2}
+    connection = sync_service.get_connection()
+    try:
+        missing = make_oid(SITE_ID, WOO_MISSING)
+        assert connection.execute("SELECT count(*) FROM orders WHERE id=?", (missing,)).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT count(*) FROM sync_events WHERE run_id=? AND event_type='clean_order_remote_trashed'",
+            (status["run_id"],),
+        ).fetchone()[0] == 1
     finally:
         connection.close()

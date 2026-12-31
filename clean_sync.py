@@ -29,6 +29,17 @@ MAX_PAGES = 1000
 MAX_CANDIDATES = 20
 ARCHIVED_ORDER_CHILDREN = {"order_notes", "order_note_sync_state", "order_notes_archive"}
 DERIVED_OMS_TABLES = {"oms_order_items", "oms_order_fulfillment_state"}
+NOTIFICATION_HISTORY_TABLES = {"order_notification_jobs"}
+# 与 order_notification_service.TERMINAL_STATUSES 保持一致，避免清理 worker 引入 Flask/渲染重依赖
+TERMINAL_NOTIFICATION_STATUSES = (
+    "SENT",
+    "READY_PREVIEW",
+    "READY_MANUAL",
+    "MANUAL_REVIEW",
+    "DEAD_LETTER",
+    "SKIPPED",
+)
+TERMINAL_NOTIFICATION_QUEUE_STATUSES = ("succeeded", "cancelled", "dead_letter")
 
 
 class CleanSyncError(RuntimeError):
@@ -107,10 +118,17 @@ def scan_remote_ids(api, on_page=lambda *_: None):
     return set(remote), total, pages
 
 
-def confirm_remote_deleted(api, woo_id: int) -> bool:
+def inspect_remote_absence(api, woo_id: int) -> str:
+    """核实远端订单状态：'deleted' / 'trashed' / 'present'。"""
     detail = _get(api, f"orders/{woo_id}")
     if detail.status_code == 200:
-        return False
+        try:
+            body = detail.json()
+        except ValueError:
+            return "present"
+        if isinstance(body, dict) and str(body.get("status") or "").strip().lower() == "trash":
+            return "trashed"
+        return "present"
     try:
         body = detail.json()
     except ValueError as exc:
@@ -130,7 +148,13 @@ def confirm_remote_deleted(api, woo_id: int) -> bool:
         raise CleanSyncError("垃圾箱列表 JSON 无效") from exc
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise CleanSyncError("垃圾箱列表格式异常")
-    return not any(row.get("id") == woo_id for row in rows)
+    if any(row.get("id") == woo_id for row in rows):
+        return "trashed"
+    return "deleted"
+
+
+def confirm_remote_deleted(api, woo_id: int) -> bool:
+    return inspect_remote_absence(api, woo_id) == "deleted"
 
 
 def _heartbeat(connection, run_id: str, site_id: int, page: int, fetched: int):
@@ -193,12 +217,65 @@ def _archive_columns(connection, source_table="orders", archive_table="orders_ar
     return ", ".join(_quote(name) for name in source_columns)
 
 
-def _reference_tables(connection):
+def _all_order_id_tables(connection):
     rows = connection.execute(
         """SELECT table_name FROM information_schema.columns
            WHERE table_schema='public' AND column_name='order_id'"""
     ).fetchall()
-    return sorted({row["table_name"] for row in rows} - ARCHIVED_ORDER_CHILDREN - DERIVED_OMS_TABLES)
+    return {row["table_name"] for row in rows}
+
+
+def _reference_tables(connection):
+    return sorted(
+        _all_order_id_tables(connection)
+        - ARCHIVED_ORDER_CHILDREN
+        - DERIVED_OMS_TABLES
+        - NOTIFICATION_HISTORY_TABLES
+    )
+
+
+def _terminal_notification_history(connection, order_id: str, has_notification_table: bool):
+    """终态通知记录自带完整 snapshot_json 且无 orders 外键，归档订单时原样保留；
+    若通知任务或其队列任务仍未终态，则继续拦截清理。"""
+    if not has_notification_table:
+        return 0, []
+    rows = connection.execute(
+        "SELECT id,status,queue_job_id FROM order_notification_jobs WHERE order_id=?",
+        (order_id,),
+    ).fetchall()
+    if not rows:
+        return 0, []
+    blockers = []
+    terminal_notif = set(TERMINAL_NOTIFICATION_STATUSES)
+    if any(row["status"] not in terminal_notif for row in rows):
+        blockers.append("order_notification_jobs")
+    terminal_queue = set(TERMINAL_NOTIFICATION_QUEUE_STATUSES)
+    queue_ids = sorted({row["queue_job_id"] for row in rows if row["queue_job_id"] is not None})
+    if queue_ids:
+        placeholders = ",".join("?" for _ in queue_ids)
+        q_rows = connection.execute(
+            f"SELECT id,status FROM oms_integration_jobs WHERE id IN ({placeholders})",
+            tuple(queue_ids),
+        ).fetchall()
+        found_statuses = {q["id"]: q["status"] for q in q_rows}
+        if any(
+            qid not in found_statuses or found_statuses[qid] not in terminal_queue
+            for qid in queue_ids
+        ):
+            blockers.append("oms_integration_jobs")
+    notif_ids = [row["id"] for row in rows]
+    n_placeholders = ",".join("?" for _ in notif_ids)
+    q_placeholders = ",".join("?" for _ in TERMINAL_NOTIFICATION_QUEUE_STATUSES)
+    if connection.execute(
+        f"""SELECT 1 FROM oms_integration_jobs
+            WHERE aggregate_type='order_notification'
+              AND aggregate_id IN ({n_placeholders})
+              AND status NOT IN ({q_placeholders})
+            LIMIT 1""",
+        tuple(notif_ids) + TERMINAL_NOTIFICATION_QUEUE_STATUSES,
+    ).fetchone():
+        blockers.append("oms_integration_jobs")
+    return len(rows), sorted(set(blockers))
 
 
 def _empty_oms_plan(connection, order_id):
@@ -279,7 +356,14 @@ def _apply_candidates(connection, run_id, site_id, source, candidates, remote_co
             raise CleanSyncCancelled()
         names = _archive_columns(connection)
         note_names = _archive_columns(connection, "order_notes", "order_notes_archive")
-        reference_tables = _reference_tables(connection)
+        all_order_id_tables = _all_order_id_tables(connection)
+        has_notification_table = "order_notification_jobs" in all_order_id_tables
+        reference_tables = sorted(
+            all_order_id_tables
+            - ARCHIVED_ORDER_CHILDREN
+            - DERIVED_OMS_TABLES
+            - NOTIFICATION_HISTORY_TABLES
+        )
         removed = 0
         blocked = 0
         for original in candidates:
@@ -305,7 +389,10 @@ def _apply_candidates(connection, run_id, site_id, source, candidates, remote_co
                 ).fetchone()
             ]
             snapshot, oms_references = _empty_oms_plan(connection, order_id)
-            references = sorted(set(references + oms_references))
+            notif_count, notif_references = _terminal_notification_history(
+                connection, order_id, has_notification_table
+            )
+            references = sorted(set(references + oms_references + notif_references))
             if references:
                 blocked += 1
                 _event(
@@ -347,6 +434,15 @@ def _apply_candidates(connection, run_id, site_id, source, candidates, remote_co
             )
             if deleted.rowcount != 1:
                 raise CleanSyncError(f"订单 {order_id} 移出失败")
+            if notif_count:
+                _event(
+                    connection,
+                    run_id,
+                    "clean_order_notification_preserved",
+                    f"订单 {order_id} 已归档移出，保留 {notif_count} 条终态通知审计记录",
+                    site_id=site_id,
+                    details={"order_id": order_id, "preserved_notification_jobs": notif_count},
+                )
             removed += 1
         connection.execute(
             """UPDATE sync_site_progress
@@ -476,10 +572,26 @@ def run_clean_site(payload: dict):
         skipped = 0
         for order in candidates:
             _heartbeat(connection, run_id, site_id, pages, remote_count)
-            if confirm_remote_deleted(api, int(order["woo_id"])):
+            absence = inspect_remote_absence(api, int(order["woo_id"]))
+            if absence == "deleted":
                 confirmed.append(order)
             else:
                 skipped += 1
+                if absence == "trashed":
+                    _event(
+                        connection,
+                        run_id,
+                        "clean_order_remote_trashed",
+                        f"订单 {order['id']} 仍在远端回收站，未归档移出；请先在远端取消或彻底删除",
+                        site_id=site_id,
+                        level="warning",
+                        details={
+                            "order_id": order["id"],
+                            "woo_id": int(order["woo_id"]),
+                            "remote_status": "trash",
+                        },
+                    )
+                    connection.commit()
         connection.execute(
             """UPDATE sync_site_progress SET status='writing',
                heartbeat_at=CURRENT_TIMESTAMP,version=version+1

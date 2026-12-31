@@ -86,3 +86,21 @@ def test_only_exact_404_and_empty_trash_prove_remote_deletion():
         clean_sync.confirm_remote_deleted(API([
             Response(status=404, body={"code": "rest_forbidden"}),
         ]), 123)
+
+
+def test_inspect_remote_absence_distinguishes_deleted_trashed_and_present():
+    invalid = {"code": "woocommerce_rest_shop_order_invalid_id"}
+    assert clean_sync.inspect_remote_absence(API([
+        Response(status=404, body=invalid),
+        Response(body=[]),
+    ]), 123) == "deleted"
+    assert clean_sync.inspect_remote_absence(API([
+        Response(status=200, body={"id": 123, "status": "trash"}),
+    ]), 123) == "trashed"
+    assert clean_sync.inspect_remote_absence(API([
+        Response(status=404, body=invalid),
+        Response(body=[{"id": 123}]),
+    ]), 123) == "trashed"
+    assert clean_sync.inspect_remote_absence(API([
+        Response(status=200, body={"id": 123, "status": "processing"}),
+    ]), 123) == "present"

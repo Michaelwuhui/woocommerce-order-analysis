@@ -1,12 +1,16 @@
 import json
+import re
 import hashlib
 import time
 import db_backend as sqlite3
 import threading
 import concurrent.futures
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from woocommerce import API
 from oid_utils import make_oid, site_id_for_source, woo_post_id  # cross-site-safe surrogate order id
+from site_connection_service import is_site_archived
+from sync_order_versions import _current_orders, pilot_sites, revision, select_orders
 
 # Database configuration
 DB_FILE = 'woocommerce_orders.db'
@@ -333,13 +337,19 @@ WC_ORDER_FIELDS = [
 ]
 
 
-def upsert_orders_in_transaction(orders_data, connection):
+def upsert_orders_in_transaction(orders_data, connection, *, expected_site=None, expected_woo=None):
     """Write one bounded page without committing or swallowing failures."""
 
     filtered = [
         order for order in (orders_data or [])
         if order.get('status') != 'checkout-draft'
     ]
+    sites = pilot_sites()
+    resolved, version_info = {}, {}
+    if sites:
+        filtered, resolved, version_info = select_orders(
+            connection, filtered, sites, expected_site, expected_woo,
+        )
     all_columns = WC_ORDER_FIELDS + ['woo_id', 'updated_at']
     placeholders = ', '.join(['?'] * len(all_columns))
     update_set = ', '.join(
@@ -359,7 +369,9 @@ def upsert_orders_in_transaction(orders_data, connection):
     now = datetime.now().isoformat()
     for order in filtered:
         woo_id = order.get('id')
-        site_id = site_id_for_source(connection, order.get('source'))
+        site_id = resolved.get(order.get('source'))
+        if site_id is None:
+            site_id = site_id_for_source(connection, order.get('source'))
         if site_id is None:
             raise ValueError(
                 f"unknown source for WooCommerce order {woo_id}"
@@ -403,10 +415,7 @@ def upsert_orders_in_transaction(orders_data, connection):
             f"SELECT id,date_modified,status FROM orders WHERE id IN ({marks})",
             tuple(chunk),
         ).fetchall():
-            existing[str(row['id'])] = (
-                str(row['date_modified'] or ''),
-                str(row['status'] or ''),
-            )
+            existing[str(row[0])] = (str(row[1] or ''), str(row[2] or ''))
 
     if processed_orders:
         connection.executemany(insert_query, processed_orders)
@@ -421,18 +430,23 @@ def upsert_orders_in_transaction(orders_data, connection):
         'inserted': inserted,
         'changed': changed,
         'planning_candidates': planning_candidates,
+        **version_info,
     }
 
 
-def upsert_order_notes_in_transaction(notes_data, connection):
+def upsert_order_notes_in_transaction(notes_data, connection, *, order_result=None):
     """Upsert fetched order notes in the caller's page transaction."""
 
-    rows = []
+    allowed = (order_result or {}).get('version_note_ids')
+    skipped = (order_result or {}).get('version_skips', {})
+    rows, inserted = [], 0
     for note in notes_data or []:
         order_id = note.get('_local_order_id')
         if order_id is None or note.get('id') is None:
             continue
-        rows.append((
+        if allowed is not None and order_id not in allowed:
+            continue
+        values = (
             note.get('id'),
             order_id,
             note.get('note', ''),
@@ -440,9 +454,20 @@ def upsert_order_notes_in_transaction(notes_data, connection):
             bool(note.get('customer_note', False)),
             note.get('author', ''),
             bool(note.get('added_by_user', False)),
-        ))
+        )
+        if skipped.get(order_id) == 'repeat':
+            # 重放仅允许补录此前缺少的备注，原文和人工署名不变。
+            cursor = connection.execute(
+                """INSERT INTO order_notes
+                   (wc_note_id,order_id,note,date_created,customer_note,author,added_by_user)
+                   VALUES (?,?,?,?,?,?,?) ON CONFLICT(order_id,wc_note_id) DO NOTHING""",
+                values,
+            )
+            inserted += max(0, cursor.rowcount)
+        else:
+            rows.append(values)
     if not rows:
-        return 0
+        return inserted
     connection.executemany(
         """
         INSERT INTO order_notes (
@@ -463,7 +488,7 @@ def upsert_order_notes_in_transaction(notes_data, connection):
         """,
         rows,
     )
-    return len(rows)
+    return len(rows) + inserted
 
 
 def run_post_commit_sync_actions(planning_candidates, *, strict=False):
@@ -482,7 +507,7 @@ def run_post_commit_sync_actions(planning_candidates, *, strict=False):
             logging.getLogger(__name__).exception('Shipment reconciliation enqueue deferred to sweep')
 
 
-def save_orders_to_db(orders_data, connection=None):
+def save_orders_to_db(orders_data, connection=None, *, expected_site=None, fetched_notes=None):
     """Legacy wrapper; Celery uses upsert_orders_in_transaction directly."""
 
     if not orders_data:
@@ -493,7 +518,9 @@ def save_orders_to_db(orders_data, connection=None):
         if not connection:
             raise RuntimeError("database connection unavailable")
     try:
-        result = upsert_orders_in_transaction(orders_data, connection)
+        result = upsert_orders_in_transaction(orders_data, connection, expected_site=expected_site)
+        if fetched_notes is not None:
+            result['note_result'] = _save_fetched_notes(connection, fetched_notes, result)
         connection.commit()
     except Exception:
         connection.rollback()
@@ -501,10 +528,139 @@ def save_orders_to_db(orders_data, connection=None):
     finally:
         if own_connection and connection:
             connection.close()
-    run_post_commit_sync_actions(result['planning_candidates'])
+    if result['planning_candidates'] or 'version_skips' not in result:
+        run_post_commit_sync_actions(result['planning_candidates'])
     return result
 
-def fetch_orders_incrementally(wcapi, site_url, last_order_date=None, progress_callback=None, connection=None):
+
+def _ensure_note_sync_state(connection):
+    if hasattr(connection, '_raw'):
+        # PostgreSQL 由迁移准备表结构，运行角色只检查当前可见的表，不提交调用方事务。
+        if connection.execute("SELECT to_regclass('order_note_sync_state')").fetchone()[0] is None:
+            raise RuntimeError('PostgreSQL 缺少 order_note_sync_state 表，请检查数据库迁移')
+        return
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS order_note_sync_state (
+            order_id TEXT PRIMARY KEY,
+            last_synced_at TEXT NOT NULL
+        )
+        """
+    )
+    connection.commit()
+
+
+def _fetch_order_notes(wcapi, selected, max_workers):
+    def fetch_notes_for_order(oid, woo_id):
+        wc_pid = woo_id if woo_id is not None else woo_post_id(oid)
+        for attempt in range(3):
+            try:
+                response = wcapi.get(f"orders/{wc_pid}/notes")
+                if response.status_code == 200:
+                    notes_data = response.json()
+                    for note in notes_data:
+                        note["_local_order_id"] = oid
+                    return oid, notes_data, True
+                if response.status_code not in {429, 502, 503, 504}:
+                    break
+            except Exception as exc:
+                if attempt == 2:
+                    print(f"Error fetching notes for order {oid}: {exc}")
+            if attempt < 2:
+                time.sleep(2 ** attempt)
+        return oid, [], False
+
+    fetched = []
+    workers = max(1, int(max_workers or 1))
+    if workers == 1:
+        for oid, woo_id in selected:
+            fetched.append(fetch_notes_for_order(oid, woo_id))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(fetch_notes_for_order, oid, woo_id)
+                for oid, woo_id in selected
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                fetched.append(future.result())
+    return fetched
+
+
+def _save_fetched_notes(connection, fetched, order_result=None):
+    """仅结算最终获准的备注和刷新时间，和主单共用提交或回滚。"""
+    allowed = (order_result or {}).get('version_note_ids')
+    result = {"synced": 0, "failed": 0, "notes": 0}
+    all_notes = []
+    successful_order_ids = []
+    for oid, notes, success in fetched:
+        if allowed is not None and oid not in allowed:
+            continue
+        if success:
+            successful_order_ids.append(
+                (str(oid), datetime.now().isoformat(timespec="seconds"))
+            )
+            result["synced"] += 1
+            all_notes.extend(notes)
+        else:
+            result["failed"] += 1
+
+    if all_notes:
+        result["notes"] = upsert_order_notes_in_transaction(
+            all_notes, connection, order_result=order_result
+        )
+
+    if successful_order_ids:
+        connection.executemany(
+            """
+            INSERT INTO order_note_sync_state (order_id, last_synced_at)
+            VALUES (?, ?)
+            ON CONFLICT(order_id) DO UPDATE SET
+                last_synced_at = excluded.last_synced_at
+            """,
+            successful_order_ids,
+        )
+    return result
+
+
+@dataclass
+class _DirectSync:
+    workers: int
+    site_id: int | None = None
+    seen: set = field(default_factory=set)
+    written: int = 0
+    synced: int = 0
+    failed: int = 0
+
+
+def _save_direct_page(wcapi, data, connection, state):
+    """保留分页接口的原始响应，单独累计受保护站点实际提交的数量。"""
+    sites = pilot_sites() if state is not None else None
+    if sites and state.site_id is None:
+        rows = connection.execute('SELECT id FROM sites WHERE url=?', (data[0]['source'],)).fetchall()
+        if len(rows) == 1 and int(rows[0][0]) in sites:
+            state.site_id = int(rows[0][0])
+            _ensure_note_sync_state(connection)
+    if not sites or state.site_id is None:
+        save_orders_to_db(data, connection=connection)
+        return len(data)
+
+    # 页面中被拒绝的订单也要排除，防止同轮活跃轮询绕过版本判定。
+    state.seen.update(make_oid(state.site_id, row['id']) for row in data if row.get('id') is not None)
+    batch = [row for row in data if row.get('status') != 'checkout-draft']
+    if not batch:
+        return 0
+    _, _, preview = select_orders(connection, batch, sites, expected_site=state.site_id, preview=True)
+    connection.commit()
+    selected = [(oid, woo_post_id(oid)) for oid in preview['version_note_ids']]
+    fetched = _fetch_order_notes(wcapi, selected, state.workers)
+    result = save_orders_to_db(batch, connection, expected_site=state.site_id, fetched_notes=fetched)
+    state.written += result['written']
+    state.synced += result['note_result']['synced']
+    state.failed += result['note_result']['failed']
+    return result['written']
+
+
+def fetch_orders_incrementally(wcapi, site_url, last_order_date=None, progress_callback=None, connection=None, *, page_state=None):
     """Fetch orders incrementally"""
     orders = []
     page = 1
@@ -523,6 +679,7 @@ def fetch_orders_incrementally(wcapi, site_url, last_order_date=None, progress_c
         if progress_callback: progress_callback(f"Fetching orders after {last_order_date}...")
 
     while True:
+        saving = False
         try:
             if progress_callback: progress_callback(f"Fetching page {page}...")
             response = wcapi.get("orders", params=params)
@@ -545,16 +702,19 @@ def fetch_orders_incrementally(wcapi, site_url, last_order_date=None, progress_c
             for order in data:
                 order['source'] = site_url
 
-            save_orders_to_db(data, connection=connection)
+            saving = True
+            written = _save_direct_page(wcapi, data, connection, page_state)
             orders.extend(data)
             
-            if progress_callback: progress_callback(f"Saved {len(data)} orders from page {page}.")
+            if progress_callback: progress_callback(f"Saved {written} orders from page {page}.")
             
             page += 1
             params['page'] = page
             retry_count = 0
 
         except Exception as e:
+            if saving and page_state is not None and page_state.site_id is not None:
+                raise
             if progress_callback: progress_callback(f"Error: {str(e)}")
             if retry_count < max_retries:
                 retry_count += 1
@@ -565,7 +725,7 @@ def fetch_orders_incrementally(wcapi, site_url, last_order_date=None, progress_c
 
     return orders
 
-def fetch_orders_modified_after(wcapi, site_url, modified_after=None, progress_callback=None, connection=None):
+def fetch_orders_modified_after(wcapi, site_url, modified_after=None, progress_callback=None, connection=None, *, page_state=None):
     """Fetch modified orders"""
     orders = []
     page = 1
@@ -584,6 +744,7 @@ def fetch_orders_modified_after(wcapi, site_url, modified_after=None, progress_c
         if progress_callback: progress_callback(f"Checking for updates after {modified_after}...")
         
     while True:
+        saving = False
         try:
             if progress_callback: progress_callback(f"Fetching updates page {page}...")
             response = wcapi.get("orders", params=params)
@@ -603,16 +764,19 @@ def fetch_orders_modified_after(wcapi, site_url, modified_after=None, progress_c
             for order in data:
                 order['source'] = site_url
                 
-            save_orders_to_db(data, connection=connection)
+            saving = True
+            written = _save_direct_page(wcapi, data, connection, page_state)
             orders.extend(data)
             
-            if progress_callback: progress_callback(f"Updated {len(data)} orders from page {page}.")
+            if progress_callback: progress_callback(f"Updated {written} orders from page {page}.")
             
             page += 1
             params['page'] = page
             retry_count = 0
             
         except Exception as e:
+            if saving and page_state is not None and page_state.site_id is not None:
+                raise
             if progress_callback: progress_callback(f"Error: {str(e)}")
             if retry_count < max_retries:
                 retry_count += 1
@@ -623,6 +787,39 @@ def fetch_orders_modified_after(wcapi, site_url, modified_after=None, progress_c
                 
     return orders
 
+def _rotation_snapshot(connection, site_url, candidates, changed_ids, sites, page_state):
+    """保留请求发出前的复合身份和版本。None 表示沿用未启用站点的原路径。"""
+    if not sites:
+        return None
+    if not hasattr(connection, '_raw') and not connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sites'"
+    ).fetchone():
+        # 旧版 SQLite 独立备注库没有站点表。经 sync_site 进入时必须能核实站点。
+        return None if page_state is None else (None, {})
+    rows = connection.execute('SELECT id FROM sites WHERE url=?', (site_url,)).fetchall()
+    if len(rows) != 1:
+        return None, {}
+    sid = int(rows[0][0])
+    if page_state is not None and page_state.site_id not in (None, sid):
+        return None, {}
+    if sid not in sites:
+        return None
+    if is_site_archived(connection, sid):
+        return sid, {}
+
+    current = _current_orders(connection, sorted(candidates), pg=False)
+    snapshots = {}
+    for oid, woo in candidates.values():
+        row = current.get(oid)
+        if (not row or row['source'] != site_url or str(row['woo_id']) != str(woo)
+                or not re.fullmatch(r'[1-9][0-9]{0,18}', str(woo))
+                or make_oid(sid, woo) != oid or revision(row) is None
+                or (woo not in changed_ids and row['status'] not in ('processing', 'offline', 'on-hold'))):
+            continue
+        snapshots[oid] = dict(row, id=woo)
+    return sid, snapshots
+
+
 def sync_order_notes(
     wcapi,
     site_url,
@@ -632,6 +829,8 @@ def sync_order_notes(
     active_refresh_interval_hours=DEFAULT_NOTES_REFRESH_INTERVAL_HOURS,
     max_workers=DEFAULT_NOTE_WORKERS,
     progress_callback=None,
+    exclude_order_ids=(),
+    page_state=None,
 ):
     """Refresh notes for changed orders plus a bounded active-order rotation.
 
@@ -645,15 +844,7 @@ def sync_order_notes(
 
     try:
         cursor = connection.cursor()
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS order_note_sync_state (
-                order_id TEXT PRIMARY KEY,
-                last_synced_at TEXT NOT NULL
-            )
-            """
-        )
-        connection.commit()
+        _ensure_note_sync_state(connection)
 
         candidates = {}
         changed_ids = []
@@ -688,7 +879,7 @@ def sync_order_notes(
             params = (site_url, stale_before)
         else:
             limit_clause = "LIMIT ?"
-            params = (site_url, stale_before, max(0, int(active_limit)))
+            params = (site_url, stale_before, max(0, int(active_limit)) + len(exclude_order_ids))
 
         if active_limit is None or int(active_limit) > 0:
             cursor.execute(
@@ -701,7 +892,8 @@ def sync_order_notes(
                   AND o.status IN ('processing', 'offline', 'on-hold')
                   AND (
                     s.last_synced_at IS NULL
-                    OR s.last_synced_at <= ?
+                    -- 兼容 SQLite 空格分隔的时间和 Python 写入的 ISO 时间。
+                    OR REPLACE(s.last_synced_at, ' ', 'T') <= ?
                   )
                 ORDER BY
                   CASE WHEN s.last_synced_at IS NULL THEN 0 ELSE 1 END,
@@ -711,10 +903,27 @@ def sync_order_notes(
                 """,
                 params,
             )
+            remaining = None if active_limit is None else int(active_limit)
             for oid, woo_id in cursor.fetchall():
+                if str(oid) in exclude_order_ids:
+                    continue
                 candidates.setdefault(str(oid), (oid, woo_id))
+                if remaining is not None:
+                    remaining -= 1
+                    if not remaining:
+                        break
 
-        selected = list(candidates.values())
+        if not candidates:
+            return result
+        sites = pilot_sites()
+        snapshot = _rotation_snapshot(connection, site_url, candidates, set(changed_ids), sites, page_state)
+        if snapshot is not None:
+            sid, versions = snapshot
+            # 结束候选预读，等待远端时不持锁，也不沿用旧快照做写入判断。
+            connection.commit()
+            selected = [candidates[oid] for oid in versions]
+        else:
+            selected = list(candidates.values())
         result["candidates"] = len(selected)
         if not selected:
             return result
@@ -725,69 +934,24 @@ def sync_order_notes(
                 f"(changed={len(changed_ids)}, active_cap={active_limit})..."
             )
 
-        def fetch_notes_for_order(oid, woo_id):
-            wc_pid = woo_id if woo_id is not None else woo_post_id(oid)
-            for attempt in range(3):
-                try:
-                    response = wcapi.get(f"orders/{wc_pid}/notes")
-                    if response.status_code == 200:
-                        notes_data = response.json()
-                        for note in notes_data:
-                            note["_local_order_id"] = oid
-                        return oid, notes_data, True
-                    if response.status_code not in {429, 502, 503, 504}:
-                        break
-                except Exception as exc:
-                    if attempt == 2:
-                        print(f"Error fetching notes for order {oid}: {exc}")
-                if attempt < 2:
-                    time.sleep(2 ** attempt)
-            return oid, [], False
-
-        fetched = []
-        workers = max(1, int(max_workers or 1))
-        if workers == 1:
-            for oid, woo_id in selected:
-                fetched.append(fetch_notes_for_order(oid, woo_id))
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = [
-                    executor.submit(fetch_notes_for_order, oid, woo_id)
-                    for oid, woo_id in selected
-                ]
-                for future in concurrent.futures.as_completed(futures):
-                    fetched.append(future.result())
-
-        all_notes = []
-        successful_order_ids = []
-        for oid, notes, success in fetched:
-            if success:
-                successful_order_ids.append(
-                    (str(oid), datetime.now().isoformat(timespec="seconds"))
-                )
-                result["synced"] += 1
-                all_notes.extend(notes)
-            else:
-                result["failed"] += 1
-
-        if all_notes:
-            # Keep the legacy direct-sync path on the same PostgreSQL-safe,
-            # idempotent upsert used by the durable page writer.
-            result["notes"] = upsert_order_notes_in_transaction(
-                all_notes, connection
-            )
-
-        if successful_order_ids:
-            cursor.executemany(
-                """
-                INSERT INTO order_note_sync_state (order_id, last_synced_at)
-                VALUES (?, ?)
-                ON CONFLICT(order_id) DO UPDATE SET
-                    last_synced_at = excluded.last_synced_at
-                """,
-                successful_order_ids,
-            )
+        fetched = _fetch_order_notes(wcapi, selected, max_workers)
+        if snapshot is not None:
+            # 与分页及 Webhook 共用写锁顺序。只接纳仍存在且与请求时版本、事实一致的订单。
+            try:
+                _, _, checked = select_orders(connection, versions.values(), sites, expected_site=sid)
+            except ValueError:
+                # 只将归档、删除或改绑导致的站点校验失败视为响应失效。
+                rows = connection.execute('SELECT id FROM sites WHERE url=?', (site_url,)).fetchall()
+                if len(rows) == 1 and rows[0][0] == sid and not is_site_archived(connection, sid):
+                    raise
+                connection.rollback()
+                return result
+            reasons = checked['version_skips']
+            fetched = [entry for entry in fetched if reasons.get(entry[0]) == 'repeat']
+        # 独立轮询可正常刷新已有备注，不能套用主单重放时的仅追加规则。
+        saved = _save_fetched_notes(connection, fetched)
         connection.commit()
+        result.update(saved)
         return result
 
     except Exception as exc:
@@ -839,6 +1003,7 @@ def sync_site(
     try:
         new_orders = []
         updated_orders = []
+        state = _DirectSync(note_workers)
 
         if full_history:
             if progress_callback:
@@ -849,6 +1014,7 @@ def sync_site(
                 None,
                 progress_callback,
                 connection=conn,
+                page_state=state,
             )
         elif sync_days and sync_days > 0:
             cutoff_date = datetime.now() - timedelta(days=sync_days)
@@ -861,6 +1027,7 @@ def sync_site(
                 modified_after,
                 progress_callback,
                 connection=conn,
+                page_state=state,
             )
         else:
             checkpoint = get_last_modified_date_from_db(url)
@@ -882,9 +1049,13 @@ def sync_site(
                 modified_after,
                 progress_callback,
                 connection=conn,
+                page_state=state,
             )
 
-        changed_woo_ids = [
+        guarded = state.site_id is not None
+        new_count = state.written if guarded and full_history else len(new_orders)
+        updated_count = state.written if guarded and not full_history else len(updated_orders)
+        changed_woo_ids = [] if guarded else [
             order.get("id")
             for order in (new_orders + updated_orders)
             if order.get("id") is not None
@@ -894,22 +1065,27 @@ def sync_site(
             url,
             connection=conn,
             changed_woo_ids=changed_woo_ids,
+            exclude_order_ids=state.seen,
+            page_state=state,
             active_limit=notes_active_limit,
             active_refresh_interval_hours=notes_refresh_interval_hours,
             max_workers=note_workers,
             progress_callback=progress_callback,
         )
 
+        note_result['synced'] += state.synced
+        note_result['failed'] += state.failed
         msg = (
-            f"Sync complete. New: {len(new_orders)}, Updated: {len(updated_orders)}, "
+            f"Sync complete. New: {new_count}, Updated: {updated_count}, "
             f"Notes checked: {note_result['synced']}, note failures: {note_result['failed']}"
         )
         if progress_callback: progress_callback(msg)
         
         return {
             "status": "success",
-            "new_orders": len(new_orders),
-            "updated_orders": len(updated_orders),
+            "fetched_orders": len(new_orders) + len(updated_orders),
+            "new_orders": new_count,
+            "updated_orders": updated_count,
             "notes_checked": note_result["synced"],
             "note_failures": note_result["failed"],
         }

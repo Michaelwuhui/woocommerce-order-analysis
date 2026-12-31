@@ -95,6 +95,73 @@ def test_upload_recovers_committed_range_after_lost_response(tmp_path, monkeypat
     assert "upload_url" in persisted[1]
 
 
+def test_default_chunk_size_is_64_mib_under_drive_minute_quota():
+    assert backup.CHUNK_SIZE == 64 * 1024 * 1024
+    archive_bytes = 1_964_021_760  # ~1.83 GiB daily bundle
+    chunk_requests = (archive_bytes + backup.CHUNK_SIZE - 1) // backup.CHUNK_SIZE
+    assert chunk_requests == 30
+    assert chunk_requests + 4 < 120
+
+
+def test_upload_rebuilds_resumable_session_after_quota_403_freezes_upload_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "CHUNK_SIZE", 4)
+    path = tmp_path / "bundle.tar"
+    receipt = make_receipt(path)
+    frozen_url = backup.UPLOAD_API + "?upload_id=frozen-1"
+    fresh_url = backup.UPLOAD_API + "?upload_id=fresh-2"
+    quota_403 = Response(403, {"error": {"errors": [{"reason": "rateLimitExceeded"}]}})
+    c, session, sleeps = client([
+        Response(200, {"ids": ["file-1"]}),
+        Response(404),  # initial metadata check
+        Response(200, headers={"Location": frozen_url}),
+        Response(308),  # offset check on frozen_url -> 0
+        Response(308, headers={"Range": "bytes=0-3"}),  # chunk 1 succeeds on frozen_url
+        quota_403,  # chunk 2 hits 403 rateLimitExceeded -> freezes frozen_url!
+        Response(404),  # metadata check before rebuilding session
+        Response(200, headers={"Location": fresh_url}),  # POST new resumable session with same file-1
+        Response(308),  # offset check on fresh_url -> 0
+        Response(308, headers={"Range": "bytes=0-3"}),  # chunk 1 on fresh_url
+        Response(200),  # chunk 2 completes on fresh_url
+        Response(200, metadata(receipt)),  # verify readback
+    ])
+    persisted = []
+    result = c.upload(path, "folder-1", receipt, lambda r: persisted.append(dict(r)))
+    assert result["id"] == "file-1"
+    assert len(sleeps) == 1
+    assert any(p.get("upload_url") == frozen_url for p in persisted)
+    assert any("upload_url" not in p and p.get("file_id") == "file-1" for p in persisted)
+    assert any(p.get("upload_url") == fresh_url for p in persisted)
+    post_calls = [call for call in session.calls if call[0] == "POST" and call[1] == backup.UPLOAD_API]
+    assert len(post_calls) == 2
+    assert post_calls[0][2]["json"]["id"] == "file-1"
+    assert post_calls[1][2]["json"]["id"] == "file-1"
+
+
+def test_upload_recovers_when_persisted_receipt_has_frozen_403_upload_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup, "CHUNK_SIZE", 8)
+    path = tmp_path / "bundle.tar"
+    receipt = make_receipt(path)
+    frozen_url = backup.UPLOAD_API + "?upload_id=persisted-frozen"
+    fresh_url = backup.UPLOAD_API + "?upload_id=rebuilt-fresh"
+    receipt["file_id"] = "file-1"
+    receipt["upload_url"] = frozen_url
+    quota_403 = Response(403, {"error": {"errors": [{"reason": "userRateLimitExceeded"}]}})
+    c, session, sleeps = client([
+        Response(404),  # initial metadata check
+        quota_403,  # offset probe PUT bytes */8 on persisted frozen_url returns 403 immediately
+        Response(404),  # metadata check before session rebuild
+        Response(200, headers={"Location": fresh_url}),  # new session created
+        Response(308),  # offset probe on fresh_url -> 0
+        Response(201),  # full 8-byte chunk uploaded
+        Response(200, metadata(receipt)),  # verify readback
+    ])
+    persisted = []
+    result = c.upload(path, "folder-1", receipt, lambda r: persisted.append(dict(r)))
+    assert result["id"] == "file-1"
+    assert len(sleeps) == 1
+    assert receipt["upload_url"] == fresh_url
+
+
 def test_completed_upload_is_read_back_without_creating_duplicate(tmp_path):
     path = tmp_path / "bundle.tar"
     receipt = make_receipt(path)

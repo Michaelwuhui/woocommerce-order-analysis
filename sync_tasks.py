@@ -18,6 +18,7 @@ from urllib3.util import connection as urllib3_connection
 from celery_app import celery_app
 from sync_site_health import clear_site_failure, due_site_rechecks
 from oid_utils import make_oid
+from sync_order_versions import pilot_sites
 from site_connection_service import SiteConnectionError, lock_active_sites
 from sync_service import (
     ACTIVE_RUN_STATUSES,
@@ -726,8 +727,8 @@ def _write_page_transaction(payload: dict[str, Any]):
         if dispatch["content_hash"] and str(dispatch["content_hash"]) != content_hash:
             raise ValueError("dispatch content hash mismatch")
 
-        result = upsert_orders_in_transaction(orders, connection)
-        note_count = upsert_order_notes_in_transaction(notes, connection)
+        result = upsert_orders_in_transaction(orders, connection, expected_site=site_id)
+        note_count = upsert_order_notes_in_transaction(notes, connection, order_result=result)
         planning_candidates = result.get("planning_candidates") or []
         post_commit_status = (
             "pending"
@@ -884,6 +885,7 @@ def _write_page_transaction(payload: dict[str, Any]):
                 "written": result["written"],
                 "changed": result["changed"],
                 "notes": note_count,
+                **({"version_skips": result["version_skips"]} if result.get("version_skips") else {}),
                 "last": is_last,
                 "cancelled": cancelled,
             },
@@ -1341,6 +1343,8 @@ def fetch_webhook_order(self, site_id: int, woo_order_id: int):
     woo_order_id = int(woo_order_id)
     seq_key = f"woo-analysis:wh-seq:{site_id}:{woo_order_id}"
     lock_key = f"woo-analysis:wh-queued:{site_id}:{woo_order_id}"
+    guarded = site_id in pilot_sites()
+    delivery_ids = [] if guarded else None
 
     broker = None
     seq_before = 0
@@ -1366,11 +1370,16 @@ def fetch_webhook_order(self, site_id: int, woo_order_id: int):
                 connection.rollback()
                 return {"site_id": site_id, "woo_order_id": woo_order_id, "missing_site": True}
             if webhook_tables_exist(connection):
-                connection.execute(
+                # 回源前固定本批编号。重试重新认领上次未结算的 fetching 记录。
+                claim = ("AND status IN ('queued','coalesced','fetching') RETURNING id"
+                         if guarded else "AND status IN ('queued','coalesced')")
+                cursor = connection.execute(
                     "UPDATE woo_webhook_deliveries SET status='fetching' "
-                    "WHERE site_id=? AND woo_order_id=? AND status IN ('queued','coalesced')",
+                    "WHERE site_id=? AND woo_order_id=? " + claim,
                     (site_id, woo_order_id),
                 )
+                if guarded:
+                    delivery_ids = sorted(row[0] for row in cursor.fetchall())
             connection.commit()
             site_url = str(site_row["url"] or "").strip().rstrip("/")
             ck = str(site_row["consumer_key"] or "")
@@ -1389,6 +1398,7 @@ def fetch_webhook_order(self, site_id: int, woo_order_id: int):
                     "not_found": bool(fetched.get("not_found")),
                     "order": fetched.get("order"),
                     "notes": fetched.get("notes") or [],
+                    **({"delivery_ids": delivery_ids} if guarded else {}),
                 }
             ]
         )
@@ -1399,7 +1409,7 @@ def fetch_webhook_order(self, site_id: int, woo_order_id: int):
         }
     except WooWebhookApiError as exc:
         if exc.status_code in {401, 403} or int(self.request.retries or 0) >= MAX_FETCH_RETRIES:
-            mark_webhook_delivery_error(site_id, woo_order_id, str(exc))
+            mark_webhook_delivery_error(site_id, woo_order_id, str(exc), delivery_ids=delivery_ids)
             return {"site_id": site_id, "woo_order_id": woo_order_id, "error": str(exc)}
         release_lock_on_exit = False
         raise self.retry(
@@ -1409,7 +1419,7 @@ def fetch_webhook_order(self, site_id: int, woo_order_id: int):
         )
     except Exception as exc:
         if int(self.request.retries or 0) >= MAX_FETCH_RETRIES:
-            mark_webhook_delivery_error(site_id, woo_order_id, str(exc))
+            mark_webhook_delivery_error(site_id, woo_order_id, str(exc), delivery_ids=delivery_ids)
             raise
         release_lock_on_exit = False
         raise self.retry(
@@ -1459,11 +1469,13 @@ def write_webhook_order(self, payload: dict[str, Any]):
             order=payload.get("order"),
             notes=payload.get("notes") or [],
             not_found=bool(payload.get("not_found")),
+            delivery_ids=payload.get("delivery_ids"),
         )
     except Exception as exc:
         if int(self.request.retries or 0) >= MAX_WRITE_RETRIES:
             mark_webhook_delivery_error(
-                site_id, woo_order_id, f"写库异常：{type(exc).__name__}"
+                site_id, woo_order_id, f"写库异常：{type(exc).__name__}",
+                delivery_ids=payload.get("delivery_ids"),
             )
             raise
         raise self.retry(

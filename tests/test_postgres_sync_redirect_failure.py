@@ -163,6 +163,7 @@ def test_due_recheck_recovers_same_site_and_catches_up_orders(monkeypatch, isola
     def order(woo_id, stamp):
         return {"id": woo_id, "order_key": f"pytest-outage-{woo_id}", "status": "processing",
                 "currency": "PLN", "date_created": stamp, "date_modified": stamp,
+                "date_modified_gmt": stamp,
                 "total": "10.00", "total_tax": "0", "shipping_total": "0", "discount_total": "0",
                 "billing": {}, "shipping": {}, "meta_data": [], "line_items": [], "source": source}
 
@@ -237,6 +238,45 @@ def test_due_recheck_recovers_same_site_and_catches_up_orders(monkeypatch, isola
         ids = [row[0] for row in connection.execute("SELECT id FROM orders WHERE source=? ORDER BY id", (source,)).fetchall()]
         assert ids == [make_oid(site_id, 700001), make_oid(site_id, 700002)]
     finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_original_unzoned_recovery_inputs(monkeypatch, isolated_pipeline, guarded):
+    """保留原基线和恢复时间，核对无可信时间时的首写与覆盖行为。"""
+    if guarded:
+        monkeypatch.delenv("WOO_SYNC_VERSION_SITES", raising=False)
+    else:
+        monkeypatch.setenv("WOO_SYNC_VERSION_SITES", "off")
+    site_id = SITE_IDS[0]
+    source = f"https://pytest-{site_id}.invalid"
+    original = [
+        {"id": woo, "order_key": f"pytest-outage-{woo}", "status": "processing",
+         "currency": "PLN", "date_created": stamp, "date_modified": stamp,
+         "total": "10.00", "total_tax": "0", "shipping_total": "0", "discount_total": "0",
+         "billing": {}, "shipping": {}, "meta_data": [], "line_items": [], "source": source}
+        for woo, stamp in [(700001, "2026-09-29T10:00:00"), (700002, "2026-10-02T10:00:00")]
+    ]
+    ids = [make_oid(site_id, row["id"]) for row in original]
+    connection = db.connect()
+    try:
+        result = upsert_orders_in_transaction(original, connection)
+        if guarded:
+            assert result["version_skips"] == dict.fromkeys(ids, "missing")
+            assert result["written"] == 0 and result["planning_candidates"] == []
+            assert connection.execute("SELECT count(*) FROM orders WHERE source=?", (source,)).fetchone()[0] == 0
+            trusted = [dict(row, date_modified_gmt=row["date_modified"], status="completed") for row in original]
+            assert upsert_orders_in_transaction(trusted, connection)["inserted"] == 2
+            rejected = upsert_orders_in_transaction(original, connection)
+            assert rejected["version_skips"] == dict.fromkeys(ids, "missing")
+            assert rejected["written"] == 0 and rejected["planning_candidates"] == []
+        else:
+            assert result["written"] == result["inserted"] == 2 and "version_skips" not in result
+        rows = connection.execute("SELECT id,status FROM orders WHERE source=? ORDER BY id", (source,))
+        assert [tuple(row) for row in rows] == [
+            (oid, "completed" if guarded else "processing") for oid in ids]
+    finally:
+        connection.rollback()
         connection.close()
 
 

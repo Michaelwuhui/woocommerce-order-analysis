@@ -420,13 +420,14 @@ def test_single_order_fetch_and_serial_write_triggers_post_commit(webhook_env, m
     """验证单笔权威回读、订单与备注落库、投递状态结算以及下游履约/通知联动触发。"""
     db_file = webhook_env["db_file"]
     conn = wh.get_db_conn(db_file)
-    conn.execute(
+    delivery_id = conn.execute(
         """
         INSERT INTO woo_webhook_deliveries
             (delivery_key, site_id, woo_order_id, topic, payload_hash, status)
         VALUES ('1:order.created:d900:abc', 1, 9001, 'order.created', 'abc', 'fetching')
+        RETURNING id
         """
-    )
+    ).fetchone()[0]
     conn.commit()
     conn.close()
 
@@ -443,6 +444,7 @@ def test_single_order_fetch_and_serial_write_triggers_post_commit(webhook_env, m
                         "total": "159.00",
                         "date_created": "2026-11-17T10:00:00",
                         "date_modified": "2026-11-17T10:00:02",
+                        "date_modified_gmt": "2026-11-17T09:00:02",
                         "billing": {"first_name": "Jan", "phone": "+48123456789"},
                         "shipping": {"first_name": "Jan"},
                         "line_items": [{"id": 1, "name": "Vape Berry", "quantity": 2, "total": "159.00"}],
@@ -479,7 +481,7 @@ def test_single_order_fetch_and_serial_write_triggers_post_commit(webhook_env, m
     )
     assert fetched["not_found"] is False
     write_out = wh.apply_webhook_order_write(
-        1, 9001, fetched["order"], fetched["notes"], db_path=db_file
+        1, 9001, fetched["order"], fetched["notes"], db_path=db_file, delivery_ids=[delivery_id]
     )
     assert write_out["written"] == 1
     assert write_out["inserted"] == 1
@@ -499,6 +501,52 @@ def test_single_order_fetch_and_serial_write_triggers_post_commit(webhook_env, m
     assert deliv["status"] == "synced"
     assert deliv["order_oid"] == "1-9001"
     assert deliv["latency_ms"] is not None and deliv["latency_ms"] >= 0
+
+
+@pytest.mark.parametrize("guarded", [True, False])
+def test_original_unzoned_webhook_and_unclaimed_delivery(webhook_env, monkeypatch, guarded):
+    """原无时区输入在默认保护下拒写，关闭后仍走原单笔路径。"""
+    if guarded:
+        monkeypatch.delenv("WOO_SYNC_VERSION_SITES", raising=False)
+    else:
+        monkeypatch.setenv("WOO_SYNC_VERSION_SITES", "off")
+    path = webhook_env["db_file"]
+    calls = []
+    monkeypatch.setattr(wh, "run_post_commit_sync_actions", lambda rows, **kw: calls.extend(rows))
+    conn = wh.get_db_conn(path)
+    try:
+        claimed = conn.execute(
+            """INSERT INTO woo_webhook_deliveries
+               (delivery_key,site_id,woo_order_id,topic,payload_hash,status)
+               VALUES ('lab-old',1,9001,'order.created','abc','fetching') RETURNING id"""
+        ).fetchone()[0]
+        conn.commit()
+        original = {"id": 9001, "number": "9001", "source": "https://shop1.example",
+                    "status": "processing", "currency": "PLN", "total": "159.00",
+                    "date_created": "2026-11-17T10:00:00", "date_modified": "2026-11-17T10:00:02"}
+        notes = [{"id": 301, "note": "原备注", "_local_order_id": "1-9001"}]
+        result = wh.apply_webhook_order_write(1, 9001, original, notes, db_path=path)
+        if guarded:
+            assert result["written"] == 0 and result["ignored"] == "missing" and not calls
+            assert conn.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
+            assert conn.execute("SELECT count(*) FROM order_notes").fetchone()[0] == 0
+            trusted = dict(original, date_modified_gmt="2026-11-17T09:00:02", status="completed")
+            assert wh.apply_webhook_order_write(1, 9001, trusted, notes, db_path=path)["written"] == 1
+            assert conn.execute("SELECT status FROM woo_webhook_deliveries").fetchone()[0] == "fetching"
+            refused = wh.apply_webhook_order_write(
+                1, 9001, original, [dict(notes[0], note="错误覆盖")], db_path=path, delivery_ids=[claimed]
+            )
+            assert refused["ignored"] == "missing" and refused["written"] == 0
+            assert conn.execute("SELECT status FROM orders").fetchone()[0] == "completed"
+        else:
+            assert result["written"] == result["inserted"] == 1
+            assert conn.execute("SELECT status FROM orders").fetchone()[0] == "processing"
+        assert conn.execute("SELECT note FROM order_notes").fetchone()[0] == "原备注"
+        assert conn.execute("SELECT status FROM woo_webhook_deliveries").fetchone()[0] == (
+            "error" if guarded else "synced")
+        assert [item["order_id"] for item in calls] == ["1-9001"]
+    finally:
+        conn.close()
 
 
 def test_dashboard_permission_scoping(webhook_env, monkeypatch):

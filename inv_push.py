@@ -8,6 +8,7 @@ mode performs the same calculation and audit path without writing WooCommerce.
 import json
 import db_backend as sqlite3
 import uuid
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 from flask import Blueprint, jsonify, render_template, request
@@ -45,6 +46,78 @@ DEFAULT_SYNC_CONFIG = {
     "last_error": None,
     "paused_reason": None,
 }
+
+
+import re
+
+PAUSE_TAG_WMS_STALE_LIVE = "[auto_pause:wms_stale:live]"
+PAUSE_TAG_WMS_STALE_OBSERVE = "[auto_pause:wms_stale:observe]"
+PAUSE_TAG_AUTH_ERROR = "[auto_pause:auth_error]"
+PAUSE_TAG_WRITE_ERROR = "[auto_pause:write_error]"
+PAUSE_TAG_MANUAL = "[manual_pause]"
+
+_WMS_STALE_ONLY_RE = re.compile(r"^\s*\d+\s*条外部\s*WMS\s*库存超过\s*\d+\s*分钟未更新\s*$")
+_AUTH_ERROR_RE = re.compile(
+    r"(401|403|unauthorized|forbidden|鉴权|认证|凭据|consumer_key|consumer_secret|invalid\s+signature)",
+    re.I,
+)
+
+
+def is_wms_stale_only_error(error_text):
+    if not error_text:
+        return False
+    return bool(_WMS_STALE_ONLY_RE.match(str(error_text)))
+
+
+def is_wms_stale_protective_pause(config):
+    if not config or config.get("mode") != "paused":
+        return False
+    reason = str(config.get("paused_reason") or "").strip()
+    if not reason.startswith(PAUSE_TAG_WMS_STALE_LIVE):
+        return False
+    return is_wms_stale_only_error(config.get("last_error"))
+
+
+def classify_auto_pause_reason(
+    conn,
+    site_id,
+    error_text,
+    *,
+    consecutive_failures,
+    previous_mode="live",
+    is_exception=False,
+):
+    count = int(consecutive_failures or 0)
+    kind = "异常" if is_exception else "失败"
+    err_str = str(error_text or "").strip()
+    streak_errors = [err_str] if err_str else []
+    if conn is not None and _table_exists(conn, "inv_push_runs") and count > 1:
+        recent_runs = conn.execute(
+            """SELECT status, fatal_error
+               FROM inv_push_runs
+               WHERE site_id=?
+               ORDER BY id DESC
+               LIMIT ?""",
+            (site_id, count),
+        ).fetchall()
+        for r in recent_runs:
+            if r["status"] == "success":
+                break
+            streak_errors.append(str(r["fatal_error"] or "").strip())
+    if (
+        not is_exception
+        and is_wms_stale_only_error(err_str)
+        and all(is_wms_stale_only_error(e) for e in streak_errors)
+    ):
+        tag = (
+            PAUSE_TAG_WMS_STALE_LIVE
+            if str(previous_mode or "").lower() == "live"
+            else PAUSE_TAG_WMS_STALE_OBSERVE
+        )
+        return f"{tag} 连续 {count} 次上游 WMS 库存陈旧，系统保护性自动暂停"
+    if any(_AUTH_ERROR_RE.search(e) for e in streak_errors if e):
+        return f"{PAUSE_TAG_AUTH_ERROR} 连续 {count} 次{kind}（鉴权/凭据异常），系统自动暂停"
+    return f"{PAUSE_TAG_WRITE_ERROR} 连续 {count} 次{kind}，系统自动暂停"
 
 
 def _table_exists(conn, name):
@@ -385,6 +458,49 @@ def _sku_has_quantity_source(conn, sku_id, warehouses):
     return False
 
 
+_WMS_TIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+    r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?", re.ASCII
+)
+
+
+def _wms_observed_at(source, synced):
+    """只在来源为 NULL 时回退。无偏移的固定时间沿用库存表的 UTC 约定。"""
+    value = synced if source is None else source
+    if not isinstance(value, str) or not _WMS_TIME.fullmatch(value):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))
+        if stamp.tzinfo is None:
+            return stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _wms_freshness(conn, warehouses, skus, minutes, *, strict=False, lock_stock=False):
+    """逐条核对库存时间，返回有记录的 SKU 数和未通过时效检查的条码数。"""
+    wh_marks = ",".join("?" * len(warehouses))
+    sku_marks = ",".join("?" * len(skus))
+    lock = " FOR SHARE" if lock_stock and hasattr(conn, "_raw") else ""
+    rows = conn.execute(
+        f"""SELECT sku_id,source_updated_at,synced_at FROM oms_external_stock
+            WHERE warehouse_id IN ({wh_marks}) AND sku_id IN ({sku_marks})
+            ORDER BY warehouse_id,sku_id{lock}""",
+        warehouses + skus,
+    ).fetchall()
+    now = datetime.now(timezone.utc)
+    # 原准备检查按整秒判定“超过”，自动恢复必须严格不足指定时长。
+    cutoff = (now if strict else now.replace(microsecond=0)) - timedelta(minutes=minutes)
+    present, stale = set(), 0
+    for row in rows:
+        present.add(row["sku_id"])
+        observed = _wms_observed_at(row["source_updated_at"], row["synced_at"])
+        if observed is None or observed > now or observed < cutoff or (strict and observed == cutoff):
+            stale += 1
+    return len(present), stale
+
+
 def site_sync_readiness(conn, site_id, for_live=False):
     site = conn.execute("SELECT id,url,country FROM sites WHERE id=?", (site_id,)).fetchone()
     errors, warnings = [], []
@@ -416,15 +532,7 @@ def site_sync_readiness(conn, site_id, for_live=False):
         freshness = max(
             5, _setting_int(conn, "inv_auto_push_external_freshness_minutes", 180)
         )
-        marks = ",".join("?" * len(external_ids))
-        sku_marks = ",".join("?" * len(scoped_sku_ids))
-        stale = conn.execute(
-            f"""SELECT COUNT(*) AS n FROM oms_external_stock
-                WHERE warehouse_id IN ({marks}) AND sku_id IN ({sku_marks})
-                  AND (COALESCE(source_updated_at,synced_at) IS NULL
-                       OR datetime(COALESCE(source_updated_at,synced_at)) < datetime('now',?))""",
-            external_ids + scoped_sku_ids + [f"-{freshness} minutes"],
-        ).fetchone()["n"]
+        _, stale = _wms_freshness(conn, external_ids, scoped_sku_ids, freshness)
         if stale:
             errors.append(f"{stale} 条外部 WMS 库存超过 {freshness} 分钟未更新")
 
@@ -532,18 +640,36 @@ def _get_stock_state(api_url, ck, cs, product_id, variation_id):
     import requests as req
     from app import _parse_wc_response
 
-    try:
-        response = req.get(
-            _resource_url(api_url, product_id, variation_id),
-            auth=(ck, cs),
-            timeout=45,
-            headers={
-                "User-Agent": "WooCommerce API Client-Python/3.0.0",
-                "Accept": "application/json",
-            },
-        )
-    except req.RequestException as exc:
-        return None, f"读取 Woo 库存失败: {exc}"
+    import time as _time
+    if getattr(req.get, "__module__", "").startswith("requests"):
+        sess = globals().get("_INV_HTTP_SESSION")
+        if sess is None:
+            sess = req.Session()
+            globals()["_INV_HTTP_SESSION"] = sess
+        _http_get = sess.get
+    else:
+        _http_get = req.get
+    response = None
+    last_exc = None
+    for _attempt in range(3):
+        try:
+            response = _http_get(
+                _resource_url(api_url, product_id, variation_id),
+                auth=(ck, cs),
+                timeout=45,
+                headers={
+                    "User-Agent": "WooCommerce API Client-Python/3.0.0",
+                    "Accept": "application/json",
+                },
+            )
+            last_exc = None
+            break
+        except req.RequestException as exc:
+            last_exc = exc
+            if _attempt < 2:
+                _time.sleep(0.6 * (_attempt + 1))
+    if last_exc is not None:
+        return None, f"读取 Woo 库存失败: {last_exc}"
     payload, error = _parse_wc_response(response)
     if error:
         return None, error
@@ -837,7 +963,9 @@ def push_site(
             return result
 
     def connection_write_check():
-        return "站点连接已删除，未继续写入库存" if is_site_archived(conn, site_id) else None
+        archived = is_site_archived(conn, site_id)
+        conn.commit()
+        return "站点连接已删除，未继续写入库存" if archived else None
 
     for index, item in enumerate(items):
         if connection_write_check():
@@ -1026,11 +1154,19 @@ def execute_site_sync(
                     (site_id,),
                 ).fetchone()
                 if failed and failed["consecutive_failures"] >= failed["failure_threshold"]:
+                    pause_reason = classify_auto_pause_reason(
+                        conn,
+                        site_id,
+                        error_text,
+                        consecutive_failures=failed["consecutive_failures"],
+                        previous_mode=config["mode"],
+                        is_exception=False,
+                    )
                     conn.execute(
                         """UPDATE inv_site_sync_config
                            SET mode='paused',paused_reason=?,updated_at=CURRENT_TIMESTAMP
                            WHERE site_id=?""",
-                        (f"连续 {failed['consecutive_failures']} 次失败，系统自动暂停", site_id),
+                        (pause_reason, site_id),
                     )
             _next_run_sql(conn, site_id)
         conn.commit()
@@ -1058,11 +1194,19 @@ def execute_site_sync(
                 (site_id,),
             ).fetchone()
             if failed and failed["consecutive_failures"] >= failed["failure_threshold"]:
+                pause_reason = classify_auto_pause_reason(
+                    conn,
+                    site_id,
+                    str(exc),
+                    consecutive_failures=failed["consecutive_failures"],
+                    previous_mode=config["mode"],
+                    is_exception=True,
+                )
                 conn.execute(
                     """UPDATE inv_site_sync_config
                        SET mode='paused',paused_reason=?,updated_at=CURRENT_TIMESTAMP
                        WHERE site_id=?""",
-                    (f"连续 {failed['consecutive_failures']} 次异常，系统自动暂停", site_id),
+                    (pause_reason, site_id),
                 )
             _next_run_sql(conn, site_id)
         conn.commit()
@@ -1100,7 +1244,7 @@ def _audit_config(conn, site_id, action, before, after, operator):
     )
 
 
-def update_site_sync_config(conn, site_id, changes, operator=None):
+def update_site_sync_config(conn, site_id, changes, operator=None, *, commit=True):
     site = conn.execute("SELECT 1 FROM sites WHERE id=?", (site_id,)).fetchone()
     if not site:
         raise ValueError("站点不存在")
@@ -1130,6 +1274,21 @@ def update_site_sync_config(conn, site_id, changes, operator=None):
         raise ValueError("间隔、权重、安全库存和失败阈值必须是整数")
     operator = operator or current_operator()
     reset_failures = mode in ("off", "observe", "live") and before["mode"] == "paused"
+    if reset_failures:
+        next_paused_reason = None
+    elif "paused_reason" in changes:
+        raw_pr = changes.get("paused_reason")
+        next_paused_reason = str(raw_pr).strip() if raw_pr is not None else None
+        if mode == "paused" and not next_paused_reason:
+            next_paused_reason = f"{PAUSE_TAG_MANUAL} 人工手动暂停"
+    elif mode == "paused" and (
+        before["mode"] != "paused" or not before["paused_reason"]
+        or ("mode" in changes and is_wms_stale_protective_pause(before))
+    ):
+        # 明确再次点击暂停时，人工选择优先于此前的 WMS 自动恢复资格。
+        next_paused_reason = f"{PAUSE_TAG_MANUAL} 人工手动暂停"
+    else:
+        next_paused_reason = before["paused_reason"]
     conn.execute(
         """INSERT INTO inv_site_sync_config
            (site_id,mode,interval_minutes,allocation_strategy,allocation_weight,
@@ -1149,13 +1308,14 @@ def update_site_sync_config(conn, site_id, changes, operator=None):
             site_id, mode, interval, strategy, weight, safety, threshold,
             0 if reset_failures else int(before["consecutive_failures"] or 0),
             None if reset_failures else before["last_error"],
-            None if reset_failures else before["paused_reason"],
+            next_paused_reason,
             operator[0], operator[1],
         ),
     )
     after = get_site_sync_config(conn, site_id)
     _audit_config(conn, site_id, "update_site_config", before, after, operator)
-    conn.commit()
+    if commit:
+        conn.commit()
     return after
 
 
